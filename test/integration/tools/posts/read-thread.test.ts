@@ -3,7 +3,7 @@ import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { ReadThreadTool } from '../../../../src/tools/posts/read-thread.js';
-import { execute, type ToolResult, ToolResultSchema } from '../../../../src/tools/shared.js';
+import { execute, PlainToolResultSchema, type ToolResult } from '../../../../src/tools/shared.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
 
 describe('read_thread tool', () => {
@@ -51,7 +51,7 @@ describe('read_thread tool', () => {
                 readThreadTool.definition.handler(client, { post_id: rootPost.id }),
             );
 
-            expect(ToolResultSchema.safeParse(result).success).toBe(true);
+            expect(PlainToolResultSchema.safeParse(result).success).toBe(true);
             expect(result.content).lengthOf(1);
             const thread: PaginatedPostList = await client.api.getPostThread(rootPost.id);
             const posts = thread.order

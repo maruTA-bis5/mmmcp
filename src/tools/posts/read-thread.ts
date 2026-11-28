@@ -6,12 +6,13 @@ import type { MattermostClient } from '../../mattermost/client.js';
 import { execute, idSchema, type ToolResult, toolTextResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = {
+const inputSchema = z.object({
     post_id: idSchema.describe('Root or reply post ID'),
     fetch_threads: z.boolean().optional().describe('Include thread metadata'),
-};
+});
+type ReadThreadInput = z.infer<typeof inputSchema>;
 
-export class ReadThreadTool extends Tool<typeof inputSchema, ToolResult> {
+export class ReadThreadTool extends Tool<ReadThreadInput, unknown, ToolResult> {
     constructor(client: MattermostClient) {
         super(client, {
             name: 'read_thread',
@@ -22,10 +23,7 @@ export class ReadThreadTool extends Tool<typeof inputSchema, ToolResult> {
     }
 }
 
-async function readThread(
-    client: MattermostClient,
-    { post_id, fetch_threads }: z.infer<z.ZodObject<typeof inputSchema>>,
-): Promise<ToolResult> {
+async function readThread(client: MattermostClient, { post_id, fetch_threads }: ReadThreadInput): Promise<ToolResult> {
     return execute(async () => {
         const thread: PaginatedPostList = await client.api.getPostThread(post_id, fetch_threads);
         const posts = thread.order
