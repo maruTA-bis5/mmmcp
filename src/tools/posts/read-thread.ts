@@ -46,7 +46,15 @@ async function readThread(
     client: MattermostClient,
     { post_id, fetch_threads }: ReadThreadInput,
 ): Promise<StructuredToolResult<ReadThreadOutput>> {
-    const thread: PaginatedPostList = await client.api.getPostThread(post_id, fetch_threads);
+    const thread: PaginatedPostList = await client.api.getPaginatedPostThread(post_id, {
+        fetchThreads: fetch_threads ?? true,
+        fetchAll: true,
+    });
+    if (thread.first_inaccessible_post_time !== 0) {
+        throw new Error(
+            'The thread is unavailable because its history is inaccessible, for example due to a cloud plan limit.',
+        );
+    }
     const posts = thread.order
         .map(threadPostId => thread.posts[threadPostId])
         .filter((post): post is Post => post !== undefined);
@@ -71,8 +79,12 @@ async function usernamesById(client: MattermostClient, posts: Post[]): Promise<M
     if (userIds.length === 0) {
         return new Map();
     }
-    const profiles: UserProfile[] = await client.api.getProfilesByIds(userIds);
-    return new Map(profiles.map(profile => [profile.id, profile.username]));
+    try {
+        const profiles: UserProfile[] = await client.api.getProfilesByIds(userIds);
+        return new Map(profiles.map(profile => [profile.id, profile.username]));
+    } catch {
+        return new Map();
+    }
 }
 
 function rootPostIdOf(posts: Post[], requestedPostId: string): string {

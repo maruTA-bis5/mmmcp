@@ -10,6 +10,7 @@ import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 interface ThreadFixture {
     adminClient: MattermostClient;
     teamId: string;
+    channelId: string;
     rootPost: Post;
     replyPost: Post;
 }
@@ -78,7 +79,7 @@ describe(
                         root_id: rootPost.id,
                         message: `Integration reply ${suffix}`,
                     });
-                    return { adminClient, teamId: team.id, rootPost, replyPost };
+                    return { adminClient, teamId: team.id, channelId: channel.id, rootPost, replyPost };
                 } catch (error) {
                     await adminClient.api.deleteTeam(team.id);
                     throw error;
@@ -117,6 +118,33 @@ describe(
                     const output = outputOf(toolResult);
                     expect(output.rootPostId).toBe(fixture.rootPost.id);
                     expect(output.posts.map(post => post.postId)).toEqual([fixture.rootPost.id, fixture.replyPost.id]);
+                } finally {
+                    await fixture.adminClient.api.deleteTeam(fixture.teamId);
+                }
+            });
+            it('should return every post when the thread spans more than one page', async () => {
+                const fixture = await createThreadFixture();
+                try {
+                    const extraReplyCount = 60;
+                    for (let index = 0; index < extraReplyCount; index += 1) {
+                        await context.mattermostClient.api.createPost({
+                            channel_id: fixture.channelId,
+                            root_id: fixture.rootPost.id,
+                            message: `Integration bulk reply ${index}`,
+                        });
+                    }
+
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'read_thread',
+                        arguments: { post_id: fixture.rootPost.id },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const output = outputOf(toolResult);
+                    const expectedPostCount = 2 + extraReplyCount;
+                    expect(output.posts).toHaveLength(expectedPostCount);
+                    expect(new Set(output.posts.map(post => post.postId)).size).toBe(expectedPostCount);
+                    expect(output.posts[0]?.postId).toBe(fixture.rootPost.id);
                 } finally {
                     await fixture.adminClient.api.deleteTeam(fixture.teamId);
                 }
