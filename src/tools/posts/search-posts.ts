@@ -97,7 +97,8 @@ export class SearchPostsTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'search_posts',
-            description: 'Search posts in a Mattermost team using Mattermost search terms.',
+            description:
+                'Search posts in a Mattermost team. Query terms use Mattermost search syntax, and structured filters are converted into Mattermost search modifiers before the request is sent.',
             inputSchema,
             outputSchema: SearchPostsOutputSchema,
             handler: searchPosts,
