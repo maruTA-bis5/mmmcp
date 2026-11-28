@@ -15,7 +15,10 @@ type ReadThreadInput = z.infer<typeof inputSchema>;
 
 export const ReadThreadPostSchema = z.strictObject({
     postId: idSchema.describe('The post ID'),
-    username: z.string().min(1).describe('The username of the user who wrote the post'),
+    username: z
+        .string()
+        .min(1)
+        .describe('The username of the user who wrote the post, or the user ID if the profile is unavailable'),
     message: z.string().describe('The post message'),
     createAt: z.number().int().describe('The creation time of the post, in milliseconds since the Unix epoch'),
 });
@@ -74,7 +77,10 @@ async function usernamesById(client: MattermostClient, posts: Post[]): Promise<M
 
 function rootPostIdOf(posts: Post[], requestedPostId: string): string {
     const requestedPost = posts.find(post => post.id === requestedPostId);
-    return requestedPost !== undefined && requestedPost.root_id !== '' ? requestedPost.root_id : requestedPostId;
+    if (requestedPost !== undefined && requestedPost.root_id !== '') {
+        return requestedPost.root_id;
+    }
+    return posts.find(post => post.root_id === '')?.id ?? requestedPostId;
 }
 
 function compareThreadOrder(left: Post, right: Post, rootPostId: string): number {
