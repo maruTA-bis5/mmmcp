@@ -1,6 +1,6 @@
 import type { Post, PostSearchResults } from '@mattermost/types/posts';
 import type { UserProfile } from '@mattermost/types/users';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { MattermostClient } from '../src/mattermost/client.js';
 import { type SearchPostsOutput, SearchPostsTool } from '../src/tools/posts/search-posts.js';
@@ -38,9 +38,9 @@ describe('search_posts tool request building', () => {
             filters: {
                 from: ['general', 'user-id'],
                 in: ['town-square'],
-                not: ['draft', 'two words'],
+                not: ['draft', 'two words', 'from:alice', 'in:town-square'],
                 on: '2024-01-31',
-                before: 'today',
+                before: '2024-01-15',
                 after: '2023-12-01',
             },
         });
@@ -49,10 +49,43 @@ describe('search_posts tool request building', () => {
             {
                 teamId: 'team-id',
                 params: {
-                    terms: 'needle from:general from:user-id in:town-square -draft -"two words" on:2024-01-31 before:today after:2023-12-01',
+                    terms: 'needle from:general from:user-id in:town-square -draft -"two words" -"from:alice" -"in:town-square" on:2024-01-31 before:2024-01-15 after:2023-12-01',
                 },
             },
         ]);
+    });
+
+    it('should resolve relative dates with the given time zone offset', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2024-03-10T23:30:00Z'));
+        try {
+            const searches: RecordedSearch[] = [];
+
+            await runTool(fakeClient(searches), {
+                team_id: 'team-id',
+                terms: 'needle',
+                time_zone_offset: 2 * 60 * 60,
+                filters: { on: 'today', after: 'yesterday' },
+            });
+
+            expect(searches[0]?.params).toEqual({
+                terms: 'needle on:2024-03-11 after:2024-03-10',
+                time_zone_offset: 7200,
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('should reject filter values that Mattermost cannot parse unambiguously', () => {
+        const { inputSchema } = new SearchPostsTool(fakeClient([])).definition;
+        const baseInput = { team_id: 'team-id', terms: 'needle' };
+
+        expect(inputSchema.safeParse({ ...baseInput, filters: { not: ['say "hi"'] } }).success).toBe(false);
+        expect(inputSchema.safeParse({ ...baseInput, filters: { from: ['a"b'] } }).success).toBe(false);
+        expect(inputSchema.safeParse({ ...baseInput, filters: { in: ['two words'] } }).success).toBe(false);
+        expect(inputSchema.safeParse({ ...baseInput, filters: { on: 'now' } }).success).toBe(false);
+        expect(inputSchema.safeParse({ ...baseInput, filters: { not: ['draft'], on: 'today' } }).success).toBe(true);
     });
 
     it('should send only terms when no optional parameter is supplied', async () => {

@@ -185,6 +185,42 @@ describe(
                 }
             });
 
+            it('should resolve relative dates into absolute ones', async () => {
+                const searchTerm = `searchable-post-date-${Date.now().toString(36)}`;
+                const fixture = await createSearchFixture(searchTerm);
+                try {
+                    const afterYesterday = await context.mcpClient.callTool({
+                        name: 'search_posts',
+                        arguments: {
+                            team_id: fixture.teamId,
+                            terms: searchTerm,
+                            time_zone_offset: 0,
+                            filters: { after: 'yesterday' },
+                        },
+                    });
+                    const beforeYesterday = await context.mcpClient.callTool({
+                        name: 'search_posts',
+                        arguments: {
+                            team_id: fixture.teamId,
+                            terms: searchTerm,
+                            time_zone_offset: 0,
+                            filters: { before: 'yesterday' },
+                        },
+                    });
+
+                    expectToolResultIsError(afterYesterday).toBeFalsy();
+                    expectToolResultIsError(beforeYesterday).toBeFalsy();
+                    expect(
+                        outputOf(afterYesterday)
+                            .posts.map(post => post.postId)
+                            .sort(),
+                    ).toEqual(fixture.posts.map(post => post.id).sort());
+                    expect(outputOf(beforeYesterday).posts).toEqual([]);
+                } finally {
+                    await fixture.adminClient.api.deleteTeam(fixture.teamId);
+                }
+            });
+
             it('should return an empty post list when nothing matches', async () => {
                 const searchTerm = `searchable-post-none-${Date.now().toString(36)}`;
                 const fixture = await createSearchFixture(searchTerm);

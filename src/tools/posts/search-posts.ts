@@ -7,7 +7,13 @@ import type { MattermostClient } from '../../mattermost/client.js';
 import { idSchema, paginationSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const searchFilterTargetSchema = z.string().min(1).regex(/^\S+$/, 'Must not contain whitespace');
+const DAY_MILLIS = 24 * 60 * 60 * 1000;
+const SEARCH_MODIFIER_PATTERN = /^-?(from|channel|in|before|after|on|ext):/i;
+
+const searchFilterTargetSchema = z
+    .string()
+    .min(1)
+    .regex(/^[^\s"]+$/, 'Must not contain whitespace or double quotes');
 const searchFilterDateSchema = z
     .string()
     .regex(/^(\d{4}-\d{2}-\d{2}|today|yesterday)$/, 'Must be a date (YYYY-MM-DD), "today", or "yesterday"');
@@ -17,17 +23,26 @@ const searchFiltersSchema = z.strictObject({
         .array(searchFilterTargetSchema)
         .min(1)
         .optional()
-        .describe('Only match posts written by these users, as usernames, user IDs, or email addresses'),
+        .describe(
+            'Only match posts written by these users, as usernames or user IDs. Email addresses are not supported by Mattermost.',
+        ),
     in: z
         .array(searchFilterTargetSchema)
         .min(1)
         .optional()
         .describe('Only match posts in these channels, as channel names or @username for direct messages'),
     not: z
-        .array(z.string().min(1))
+        .array(
+            z
+                .string()
+                .min(1)
+                .regex(/^[^"]+$/, 'Must not contain double quotes'),
+        )
         .min(1)
         .optional()
-        .describe('Exclude posts containing these terms or quoted phrases'),
+        .describe(
+            'Exclude posts containing these terms. Terms containing whitespace are matched as phrases. Double quotes are not supported.',
+        ),
     on: searchFilterDateSchema.optional().describe('Only match posts created on this date'),
     before: searchFilterDateSchema.optional().describe('Only match posts created before this date'),
     after: searchFilterDateSchema.optional().describe('Only match posts created after this date'),
@@ -43,7 +58,9 @@ const inputSchema = z.strictObject({
         .number()
         .int()
         .optional()
-        .describe('Minutes east of UTC used to resolve relative dates such as "today"'),
+        .describe(
+            'Seconds east of UTC, used to resolve relative dates such as "today" and to compute day boundaries for the date filters',
+        ),
     filters: searchFiltersSchema.optional().describe('Structured filters converted into Mattermost search modifiers'),
     page: paginationSchema.page.describe(
         'Zero-based page number. Mattermost only applies paging when it is configured to use Elasticsearch.',
@@ -102,7 +119,7 @@ async function searchPosts(
     }: SearchPostsInput,
 ): Promise<StructuredToolResult<SearchPostsOutput>> {
     const searchResults: PostSearchResults = await client.api.searchPostsWithParams(team_id, {
-        terms: buildSearchTerms(terms, filters),
+        terms: buildSearchTerms(terms, filters, time_zone_offset),
         ...(is_or_search === undefined ? {} : { is_or_search }),
         ...(include_deleted_channels === undefined ? {} : { include_deleted_channels }),
         ...(time_zone_offset === undefined ? {} : { time_zone_offset }),
@@ -125,14 +142,18 @@ async function searchPosts(
     return toolStructuredResult(output);
 }
 
-function buildSearchTerms(terms: string, filters: SearchFilters | undefined): string {
+function buildSearchTerms(
+    terms: string,
+    filters: SearchFilters | undefined,
+    timeZoneOffset: number | undefined,
+): string {
     if (filters === undefined) {
         return terms;
     }
-    return [terms, ...searchModifiers(filters)].join(' ');
+    return [terms, ...searchModifiers(filters, timeZoneOffset)].join(' ');
 }
 
-function searchModifiers(filters: SearchFilters): string[] {
+function searchModifiers(filters: SearchFilters, timeZoneOffset: number | undefined): string[] {
     const modifiers: string[] = [];
     for (const author of filters.from ?? []) {
         modifiers.push(`from:${author}`);
@@ -144,19 +165,35 @@ function searchModifiers(filters: SearchFilters): string[] {
         modifiers.push(`-${quoteIfNeeded(excluded)}`);
     }
     if (filters.on !== undefined) {
-        modifiers.push(`on:${filters.on}`);
+        modifiers.push(`on:${resolveDate(filters.on, timeZoneOffset)}`);
     }
     if (filters.before !== undefined) {
-        modifiers.push(`before:${filters.before}`);
+        modifiers.push(`before:${resolveDate(filters.before, timeZoneOffset)}`);
     }
     if (filters.after !== undefined) {
-        modifiers.push(`after:${filters.after}`);
+        modifiers.push(`after:${resolveDate(filters.after, timeZoneOffset)}`);
     }
     return modifiers;
 }
 
+/**
+ * Mattermost only parses absolute `YYYY-MM-DD` dates, so relative days are resolved here using the same
+ * time zone offset that Mattermost uses for the day boundaries.
+ */
+function resolveDate(date: string, timeZoneOffsetSeconds: number | undefined): string {
+    if (date !== 'today' && date !== 'yesterday') {
+        return date;
+    }
+    const shiftMillis = (timeZoneOffsetSeconds ?? 0) * 1000 - (date === 'yesterday' ? DAY_MILLIS : 0);
+    return new Date(Date.now() + shiftMillis).toISOString().slice(0, 10);
+}
+
+/**
+ * Mattermost parses `flag:value` words as search modifiers, so exclusion terms that look like a modifier or
+ * contain whitespace are quoted to be treated as literal phrases.
+ */
 function quoteIfNeeded(term: string): string {
-    return /\s/.test(term) ? `"${term.replaceAll('"', String.raw`\"`)}"` : term;
+    return /\s/.test(term) || SEARCH_MODIFIER_PATTERN.test(term) ? `"${term}"` : term;
 }
 
 async function usernamesById(client: MattermostClient, posts: Post[]): Promise<Map<string, string>> {
