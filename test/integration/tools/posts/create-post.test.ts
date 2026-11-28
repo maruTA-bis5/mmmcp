@@ -1,61 +1,68 @@
 import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
-import { CreatePostTool } from '../../../../src/tools/posts/create-post.js';
-import { execute } from '../../../../src/tools/shared.js';
+import { type CreatePostOutput, CreatePostTool } from '../../../../src/tools/posts/create-post.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
-describe('create_post tool', () => {
-    it('should create a Mattermost post', async () => {
-        const client = await MattermostClient.create({
-            url: getMattermostUrl(),
-            auth: { token: getAdminAccessToken() },
-        });
-        const suffix = Date.now().toString(36);
-        const team = await client.api.createTeam({
-            id: '',
-            create_at: 0,
-            update_at: 0,
-            delete_at: 0,
-            display_name: `Integration Team ${suffix}`,
-            name: `integration-team-${suffix}`,
-            description: '',
-            email: '',
-            type: 'O',
-            company_name: '',
-            allowed_domains: '',
-            invite_id: '',
-            allow_open_invite: true,
-            scheme_id: '',
-            group_constrained: false,
-        } satisfies Team);
+describe(
+    'create_post tool',
+    toolTest(
+        client => new CreatePostTool(client),
+        context => {
+            it('should create a Mattermost post and return only the post id', async () => {
+                const client = await MattermostClient.create({
+                    url: getMattermostUrl(),
+                    auth: { token: getAdminAccessToken() },
+                });
+                const suffix = Date.now().toString(36);
+                const team = await client.api.createTeam({
+                    id: '',
+                    create_at: 0,
+                    update_at: 0,
+                    delete_at: 0,
+                    display_name: `Integration Team ${suffix}`,
+                    name: `integration-team-${suffix}`,
+                    description: '',
+                    email: '',
+                    type: 'O',
+                    company_name: '',
+                    allowed_domains: '',
+                    invite_id: '',
+                    allow_open_invite: true,
+                    scheme_id: '',
+                    group_constrained: false,
+                } satisfies Team);
 
-        try {
-            const channel = await client.api.createChannel({
-                team_id: team.id,
-                name: `integration-channel-${suffix}`,
-                display_name: `Integration Channel ${suffix}`,
-                type: 'O',
+                try {
+                    const user = await client.api.getUserByUsername('general');
+                    await client.api.addToTeam(team.id, user.id);
+                    const channel = await client.api.createChannel({
+                        team_id: team.id,
+                        name: `integration-channel-${suffix}`,
+                        display_name: `Integration Channel ${suffix}`,
+                        type: 'O',
+                    });
+                    const input = {
+                        channel_id: channel.id,
+                        message: `Integration post ${suffix}`,
+                    };
+
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'create_post',
+                        arguments: input,
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const posts = await client.api.getPosts(channel.id, 0, 100);
+                    const post = Object.values(posts.posts).find(item => item.message === input.message);
+                    expect(post).toBeDefined();
+                    const expected: CreatePostOutput = { postId: post?.id ?? '' };
+                    expect(toolResult.structuredContent).toEqual(expected);
+                } finally {
+                    await client.api.deleteTeam(team.id);
+                }
             });
-            const createPostTool = new CreatePostTool(client);
-            const input = {
-                channel_id: channel.id,
-                message: `Integration post ${suffix}`,
-            };
-
-            const result = await execute(() => createPostTool.definition.handler(client, input));
-
-            expect(result.content).lengthOf(1);
-            const posts = await client.api.getPosts(channel.id, 0, 100);
-            const post = Object.values(posts.posts).find(item => item.message === input.message);
-            expect(post).toBeDefined();
-            expect(result.content[0]?.text).toEqual(`Post ID: ${post?.id}
-Channel ID: ${post?.channel_id}
-User ID: ${post?.user_id}
-Message: ${post?.message}
-Root ID: ${post?.root_id}`);
-        } finally {
-            await client.api.deleteTeam(team.id);
-        }
-    });
-});
+        },
+    ),
+);

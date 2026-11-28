@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
-import { idSchema, type ToolResult, toolTextResult } from '../shared.js';
+import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.strictObject({
@@ -13,12 +13,18 @@ const inputSchema = z.strictObject({
 });
 type CreatePostInput = z.infer<typeof inputSchema>;
 
-export class CreatePostTool extends Tool<CreatePostInput, unknown, ToolResult> {
+export const CreatePostOutputSchema = z.strictObject({
+    postId: idSchema.describe('The created post ID'),
+});
+export type CreatePostOutput = z.infer<typeof CreatePostOutputSchema>;
+
+export class CreatePostTool extends Tool<CreatePostInput, CreatePostOutput, StructuredToolResult<CreatePostOutput>> {
     constructor(client: MattermostClient) {
         super(client, {
             name: 'create_post',
             description: 'Create a post in a Mattermost channel or thread.',
             inputSchema,
+            outputSchema: CreatePostOutputSchema,
             handler: createPost,
         });
     }
@@ -27,15 +33,11 @@ export class CreatePostTool extends Tool<CreatePostInput, unknown, ToolResult> {
 async function createPost(
     client: MattermostClient,
     { channel_id, message, root_id }: CreatePostInput,
-): Promise<ToolResult> {
+): Promise<StructuredToolResult<CreatePostOutput>> {
     const post: Post = await client.api.createPost({
         channel_id,
         message,
         ...(root_id === undefined ? {} : { root_id }),
     });
-    return toolTextResult(`Post ID: ${post.id}
-Channel ID: ${post.channel_id}
-User ID: ${post.user_id}
-Message: ${post.message}
-Root ID: ${post.root_id}`);
+    return toolStructuredResult({ postId: post.id });
 }
