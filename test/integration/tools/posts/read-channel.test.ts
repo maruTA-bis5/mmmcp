@@ -63,7 +63,7 @@ async function createChannelWithPosts(postCount: number): Promise<ChannelFixture
     });
     const user = await adminClient.api.getUserByUsername('general');
     await adminClient.api.addToTeam(team.id, user.id);
-    await adminClient.api.addToChannel(channel.id, user.id);
+    await adminClient.api.addToChannel(user.id, channel.id);
     for (let index = 0; index < postCount; index++) {
         await adminClient.api.createPost({ channel_id: channel.id, message: `Integration post ${suffix} ${index}` });
     }
@@ -86,6 +86,40 @@ describe(
                     expectToolResultIsError(toolResult).toBeFalsy();
                     const posts = postsOf(await fixture.adminClient.api.getPosts(fixture.channelId));
                     expect(textOf(toolResult)).toEqual(expectedText(posts));
+                } finally {
+                    await fixture.adminClient.api.deleteTeam(fixture.teamId);
+                }
+            });
+
+            it('should include thread metadata when fetch_threads is true', async () => {
+                const fixture = await createChannelWithPosts(0);
+                try {
+                    const root = await fixture.adminClient.api.createPost({
+                        channel_id: fixture.channelId,
+                        message: 'Integration thread root',
+                    });
+                    await fixture.adminClient.api.createPost({
+                        channel_id: fixture.channelId,
+                        root_id: root.id,
+                        message: 'Integration thread reply',
+                    });
+
+                    const withThreads = await context.mcpClient.callTool({
+                        name: 'read_channel',
+                        arguments: { channel_id: fixture.channelId, fetch_threads: true },
+                    });
+                    const withoutThreads = await context.mcpClient.callTool({
+                        name: 'read_channel',
+                        arguments: { channel_id: fixture.channelId },
+                    });
+
+                    expectToolResultIsError(withThreads).toBeFalsy();
+                    expectToolResultIsError(withoutThreads).toBeFalsy();
+                    expect(textOf(withThreads)).toContain('Reply Count: 1');
+                    expect(textOf(withThreads)).toMatch(/Last Reply At: \d+/);
+                    expect(textOf(withThreads)).toContain('Participants: ');
+                    expect(textOf(withThreads)).toMatch(/Is Following: (true|false)/);
+                    expect(textOf(withoutThreads)).not.toContain('Reply Count:');
                 } finally {
                     await fixture.adminClient.api.deleteTeam(fixture.teamId);
                 }
