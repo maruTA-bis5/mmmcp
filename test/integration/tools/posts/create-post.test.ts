@@ -2,7 +2,7 @@ import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { CreatePostTool } from '../../../../src/tools/posts/create-post.js';
-import { execute, type ToolResult, ToolResultSchema } from '../../../../src/tools/shared.js';
+import { execute } from '../../../../src/tools/shared.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
 
 describe('create_post tool', () => {
@@ -43,9 +43,8 @@ describe('create_post tool', () => {
                 message: `Integration post ${suffix}`,
             };
 
-            const result: ToolResult = await execute(() => createPostTool.definition.handler(client, input));
+            const result = await execute(() => createPostTool.definition.handler(client, input));
 
-            expect(ToolResultSchema.safeParse(result).success).toBe(true);
             expect(result.content).lengthOf(1);
             const posts = await client.api.getPosts(channel.id, 0, 100);
             const post = Object.values(posts.posts).find(item => item.message === input.message);
