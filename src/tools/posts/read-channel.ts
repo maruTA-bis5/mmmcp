@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
-import { idSchema, type PlainToolResult, paginationSchema, toolTextResult } from '../shared.js';
+import { idSchema, paginationSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.object({
@@ -16,12 +16,33 @@ const inputSchema = z.object({
 });
 type ReadChannelInput = z.infer<typeof inputSchema>;
 
-export class ReadChannelTool extends Tool<ReadChannelInput, never, PlainToolResult> {
+const readChannelPostSchema = z.strictObject({
+    postId: idSchema.describe('The post ID'),
+    userId: idSchema.describe('The ID of the user who wrote the post'),
+    message: z.string().describe('The post message'),
+    replyCount: z.number().int().optional().describe('The number of replies in the thread'),
+    lastReplyAt: z.number().int().optional().describe('The creation time of the last reply, in milliseconds'),
+    participants: z.array(z.string()).optional().describe('Names of the users participating in the thread'),
+    isFollowing: z.boolean().optional().describe('Whether the calling user follows the thread'),
+});
+export type ReadChannelPost = z.infer<typeof readChannelPostSchema>;
+
+export const ReadChannelOutputSchema = z.strictObject({
+    posts: z.array(readChannelPostSchema).describe('The posts in the requested page'),
+});
+export type ReadChannelOutput = z.infer<typeof ReadChannelOutputSchema>;
+
+export class ReadChannelTool extends Tool<
+    ReadChannelInput,
+    ReadChannelOutput,
+    StructuredToolResult<ReadChannelOutput>
+> {
     constructor(client: MattermostClient) {
         super(client, {
             name: 'read_channel',
             description: 'Read recent posts in a Mattermost channel.',
             inputSchema,
+            outputSchema: ReadChannelOutputSchema,
             handler: readChannel,
         });
     }
@@ -30,7 +51,7 @@ export class ReadChannelTool extends Tool<ReadChannelInput, never, PlainToolResu
 async function readChannel(
     client: MattermostClient,
     { channel_id, page, per_page, fetch_threads }: ReadChannelInput,
-): Promise<PlainToolResult> {
+): Promise<StructuredToolResult<ReadChannelOutput>> {
     const withThreads = fetch_threads === true;
     // Thread metadata is only populated by the server when collapsed threads are requested.
     const postList: PostList = await client.api.getPosts(
@@ -43,31 +64,34 @@ async function readChannel(
     );
     const posts = postList.order
         .map(postId => postList.posts[postId])
-        .filter((post): post is Post => post !== undefined);
-    return toolTextResult(posts.map(post => formatPost(post, withThreads)).join('\n\n'));
+        .filter((post): post is Post => post !== undefined)
+        .map(post => toOutputPost(post, withThreads));
+    return toolStructuredResult({ posts });
 }
 
-function formatPost(post: Post, fetchThreads: boolean): string {
-    const lines = [`Post ID: ${post.id}`, `User ID: ${post.user_id}`, `Message: ${post.message}`];
-    if (fetchThreads) {
-        lines.push(
-            `Reply Count: ${post.reply_count}`,
-            `Last Reply At: ${post.last_reply_at ?? 0}`,
-            `Participants: ${formatParticipants(post.participants)}`,
-            `Is Following: ${post.is_following ?? false}`,
-        );
+function toOutputPost(post: Post, withThreads: boolean): ReadChannelPost {
+    const outputPost: ReadChannelPost = {
+        postId: post.id,
+        userId: post.user_id,
+        message: post.message,
+    };
+    if (withThreads) {
+        outputPost.replyCount = post.reply_count;
+        outputPost.lastReplyAt = post.last_reply_at;
+        outputPost.participants = participantNames(post.participants);
+        outputPost.isFollowing = post.is_following ?? false;
     }
-    return lines.join('\n');
+    return outputPost;
 }
 
-function formatParticipants(participants: unknown): string {
+function participantNames(participants: unknown): string[] {
     if (Array.isArray(participants)) {
-        return participants.map(participantName).join(', ');
+        return participants.map(participantName);
     }
     if (participants && typeof participants === 'object') {
-        return Object.keys(participants).join(', ');
+        return Object.keys(participants);
     }
-    return '';
+    return [];
 }
 
 function participantName(participant: unknown): string {
