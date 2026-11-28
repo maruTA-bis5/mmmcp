@@ -6,14 +6,15 @@ import type { MattermostClient } from '../../mattermost/client.js';
 import { execute, idSchema, paginationSchema, type ToolResult, toolTextResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = {
+const inputSchema = z.object({
     team_id: idSchema.describe('Team ID'),
     terms: z.string().min(1).describe('Mattermost post search terms'),
     is_or_search: z.boolean().optional().describe('Match any term instead of all terms'),
     ...paginationSchema,
-};
+});
+type SearchPostsInput = z.infer<typeof inputSchema>;
 
-export class SearchPostsTool extends Tool<typeof inputSchema, ToolResult> {
+export class SearchPostsTool extends Tool<SearchPostsInput, ToolResult, ToolResult> {
     constructor(client: MattermostClient) {
         super(client, {
             name: 'search_posts',
@@ -24,10 +25,7 @@ export class SearchPostsTool extends Tool<typeof inputSchema, ToolResult> {
     }
 }
 
-async function searchPosts(
-    client: MattermostClient,
-    { team_id, ...params }: z.infer<z.ZodObject<typeof inputSchema>>,
-): Promise<ToolResult> {
+async function searchPosts(client: MattermostClient, { team_id, ...params }: SearchPostsInput): Promise<ToolResult> {
     return execute(async () => {
         const searchResults: PostSearchResults = await client.api.searchPostsWithParams(team_id, params);
         const posts = searchResults.order

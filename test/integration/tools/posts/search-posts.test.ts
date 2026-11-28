@@ -3,7 +3,7 @@ import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { SearchPostsTool } from '../../../../src/tools/posts/search-posts.js';
-import { execute, type ToolResult, ToolResultSchema } from '../../../../src/tools/shared.js';
+import { execute, PlainToolResultSchema, type ToolResult } from '../../../../src/tools/shared.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
 
 describe('search_posts tool', () => {
@@ -44,7 +44,7 @@ describe('search_posts tool', () => {
                 searchPostsTool.definition.handler(client, { team_id: team.id, terms: searchTerm }),
             );
 
-            expect(ToolResultSchema.safeParse(result).success).toBe(true);
+            expect(PlainToolResultSchema.safeParse(result).success).toBe(true);
             expect(result.content).lengthOf(1);
             const searchResults: PostSearchResults = await client.api.searchPostsWithParams(team.id, {
                 terms: searchTerm,
