@@ -21,6 +21,7 @@ export type MattermostApi = Pick<
     | 'getTeamMembers'
     | 'getPosts'
     | 'getPostThread'
+    | 'getProfilesByIds'
     | 'getFileRoute'
     | 'searchUsers'
     | 'searchPostsWithParams'
