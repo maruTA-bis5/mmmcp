@@ -3,58 +3,123 @@ import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { ReadChannelTool } from '../../../../src/tools/posts/read-channel.js';
-import { execute, type ToolResult, ToolResultSchema } from '../../../../src/tools/shared.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
-describe('read_channel tool', () => {
-    it('should return recent posts in a Mattermost channel', async () => {
-        const client = await MattermostClient.create({
-            url: getMattermostUrl(),
-            auth: { token: getAdminAccessToken() },
-        });
-        const suffix = Date.now().toString(36);
-        const team = await client.api.createTeam({
-            id: '',
-            create_at: 0,
-            update_at: 0,
-            delete_at: 0,
-            display_name: `Integration Team ${suffix}`,
-            name: `integration-team-${suffix}`,
-            description: 'Integration test team',
-            email: '',
-            type: 'O',
-            company_name: '',
-            allowed_domains: '',
-            invite_id: '',
-            allow_open_invite: true,
-            scheme_id: '',
-            group_constrained: false,
-        } satisfies Team);
-        const channel = await client.api.createChannel({
-            team_id: team.id,
-            name: `integration-channel-${suffix}`,
-            display_name: `Integration Channel ${suffix}`,
-            type: 'O',
-        });
-        await client.api.createPost({ channel_id: channel.id, message: `Integration post ${suffix}` });
-        try {
-            const readChannelTool = new ReadChannelTool(client);
-            const result: ToolResult = await execute(() =>
-                readChannelTool.definition.handler(client, { channel_id: channel.id }),
-            );
+interface ChannelFixture {
+    adminClient: MattermostClient;
+    channelId: string;
+    teamId: string;
+}
 
-            expect(ToolResultSchema.safeParse(result).success).toBe(true);
-            expect(result.content).lengthOf(1);
-            const postList: PostList = await client.api.getPosts(channel.id);
-            const posts = postList.order
-                .map(postId => postList.posts[postId])
-                .filter((post): post is Post => post !== undefined);
-            const expectedContent = posts
-                .map(post => `Post ID: ${post.id}\nUser ID: ${post.user_id}\nMessage: ${post.message}`)
-                .join('\n\n');
-            expect(result.content[0]?.text).toEqual(expectedContent);
-        } finally {
-            await client.api.deleteTeam(team.id);
-        }
+function postsOf(postList: PostList): Post[] {
+    return postList.order.map(postId => postList.posts[postId]).filter((post): post is Post => post !== undefined);
+}
+
+function expectedText(posts: Post[]): string {
+    return posts.map(post => `Post ID: ${post.id}\nUser ID: ${post.user_id}\nMessage: ${post.message}`).join('\n\n');
+}
+
+function textOf(toolResult: { content?: { type: string; text?: string }[] }): string {
+    return toolResult.content?.find(content => content.type === 'text')?.text ?? '';
+}
+
+function messagesOf(text: string): string[] {
+    return text
+        .split('\n\n')
+        .map(block => block.split('\n').find(line => line.startsWith('Message: ')))
+        .filter((line): line is string => line !== undefined)
+        .map(line => line.replace('Message: ', ''));
+}
+
+async function createChannelWithPosts(postCount: number): Promise<ChannelFixture> {
+    const adminClient = await MattermostClient.create({
+        url: getMattermostUrl(),
+        auth: { token: getAdminAccessToken() },
     });
-});
+    const suffix = Date.now().toString(36);
+    const team = await adminClient.api.createTeam({
+        id: '',
+        create_at: 0,
+        update_at: 0,
+        delete_at: 0,
+        display_name: `Integration Team ${suffix}`,
+        name: `integration-team-${suffix}`,
+        description: '',
+        email: '',
+        type: 'O',
+        company_name: '',
+        allowed_domains: '',
+        invite_id: '',
+        allow_open_invite: true,
+        scheme_id: '',
+        group_constrained: false,
+    } satisfies Team);
+    const channel = await adminClient.api.createChannel({
+        team_id: team.id,
+        name: `integration-channel-${suffix}`,
+        display_name: `Integration Channel ${suffix}`,
+        type: 'O',
+    });
+    const user = await adminClient.api.getUserByUsername('general');
+    await adminClient.api.addToTeam(team.id, user.id);
+    await adminClient.api.addToChannel(channel.id, user.id);
+    for (let index = 0; index < postCount; index++) {
+        await adminClient.api.createPost({ channel_id: channel.id, message: `Integration post ${suffix} ${index}` });
+    }
+    return { adminClient, channelId: channel.id, teamId: team.id };
+}
+
+describe(
+    'read_channel tool',
+    toolTest(
+        client => new ReadChannelTool(client),
+        context => {
+            it('should return recent posts in a Mattermost channel', async () => {
+                const fixture = await createChannelWithPosts(1);
+                try {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'read_channel',
+                        arguments: { channel_id: fixture.channelId },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const posts = postsOf(await fixture.adminClient.api.getPosts(fixture.channelId));
+                    expect(textOf(toolResult)).toEqual(expectedText(posts));
+                } finally {
+                    await fixture.adminClient.api.deleteTeam(fixture.teamId);
+                }
+            });
+
+            it('should page through channel posts with page and per_page', async () => {
+                const fixture = await createChannelWithPosts(5);
+                try {
+                    const firstPage = await context.mcpClient.callTool({
+                        name: 'read_channel',
+                        arguments: { channel_id: fixture.channelId, page: 0, per_page: 2 },
+                    });
+                    const secondPage = await context.mcpClient.callTool({
+                        name: 'read_channel',
+                        arguments: { channel_id: fixture.channelId, page: 1, per_page: 2 },
+                    });
+
+                    expectToolResultIsError(firstPage).toBeFalsy();
+                    expectToolResultIsError(secondPage).toBeFalsy();
+
+                    const expectedFirstPage = postsOf(await fixture.adminClient.api.getPosts(fixture.channelId, 0, 2));
+                    const expectedSecondPage = postsOf(await fixture.adminClient.api.getPosts(fixture.channelId, 1, 2));
+                    const firstPageMessages = messagesOf(textOf(firstPage));
+                    const secondPageMessages = messagesOf(textOf(secondPage));
+
+                    expect(firstPageMessages).toEqual(expectedFirstPage.map(post => post.message));
+                    expect(secondPageMessages).toEqual(expectedSecondPage.map(post => post.message));
+                    expect(firstPageMessages).lengthOf(2);
+                    expect(secondPageMessages).lengthOf(2);
+                    expect(firstPageMessages).not.toEqual(secondPageMessages);
+                } finally {
+                    await fixture.adminClient.api.deleteTeam(fixture.teamId);
+                }
+            });
+        },
+    ),
+);
