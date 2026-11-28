@@ -6,7 +6,7 @@ import { GetUserChannelsTool } from './channels/get-user-channels.js';
 import { DownloadFileTool } from './files/download-file.js';
 import { ReadFileInfoTool } from './files/read-file-info.js';
 import { ReadChannelTool } from './posts/read-channel.js';
-import { registerReadThreadTool } from './posts/read-thread.js';
+import { ReadThreadTool } from './posts/read-thread.js';
 import { registerSearchPostsTool } from './posts/search-posts.js';
 import { GetServerInfoTool } from './server/get-server-info.js';
 import type { ToolServer } from './shared.js';
@@ -29,7 +29,7 @@ export function registerReadonlyTools(server: ToolServer, client: MattermostClie
     registerTool(server, new GetTeamInfoTool(client));
     registerGetTeamMembersTool(server, client);
     registerTool(server, new ReadChannelTool(client));
-    registerReadThreadTool(server, client);
+    registerTool(server, new ReadThreadTool(client));
     registerTool(server, new SearchUsersTool(client));
     registerSearchPostsTool(server, client);
     registerTool(server, new ReadFileInfoTool(client));
