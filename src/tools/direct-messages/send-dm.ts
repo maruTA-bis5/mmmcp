@@ -6,13 +6,14 @@ import type { MattermostClient } from '../../mattermost/client.js';
 import { execute, idSchema, type ToolResult, toolTextResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = {
+const inputSchema = z.object({
     user_id: idSchema.describe('Recipient user ID'),
     message: z.string().min(1).describe('Message in Mattermost Markdown'),
     root_id: idSchema.optional().describe('Optional root post ID for a reply'),
-};
+});
+type SendDmInput = z.infer<typeof inputSchema>;
 
-export class SendDmTool extends Tool<typeof inputSchema, ToolResult> {
+export class SendDmTool extends Tool<SendDmInput, unknown, ToolResult> {
     constructor(client: MattermostClient) {
         super(client, {
             name: 'send_dm',
@@ -25,7 +26,7 @@ export class SendDmTool extends Tool<typeof inputSchema, ToolResult> {
 
 async function sendDm(
     client: MattermostClient,
-    { user_id, message, root_id }: z.infer<z.ZodObject<typeof inputSchema>>,
+    { user_id, message, root_id }: SendDmInput,
 ): Promise<ToolResult> {
     return execute(async () => {
         const me = await client.api.getMe();
