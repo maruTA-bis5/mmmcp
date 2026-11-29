@@ -20,7 +20,8 @@ export type MattermostApi = Pick<
     | 'getTeam'
     | 'getTeamMembers'
     | 'getPosts'
-    | 'getPostThread'
+    | 'getPaginatedPostThread'
+    | 'getProfilesByIds'
     | 'getFileRoute'
     | 'searchUsers'
     | 'searchPostsWithParams'
@@ -30,6 +31,7 @@ export type MattermostApi = Pick<
     | 'deletePost'
     | 'createDirectChannel'
     | 'createGroupChannel'
+    | 'getUrl'
 >;
 
 export interface MattermostClientOptions {
@@ -42,12 +44,4 @@ export type MattermostAuth = { token: string } | { username: string; password: s
 export interface TokenMattermostClientOptions {
     url: string;
     token: string;
-}
-
-export interface DownloadedFile {
-    bytes: Uint8Array;
-    contentLength?: number;
-    contentType?: string;
-    fileName?: string;
-    truncated?: boolean;
 }

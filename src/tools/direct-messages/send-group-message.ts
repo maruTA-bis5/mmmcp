@@ -6,11 +6,17 @@ import type { MattermostClient } from '../../mattermost/client.js';
 import { execute, idSchema, type ToolResult, toolTextResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = {
-    user_ids: z.array(idSchema).min(2).max(8).describe('Recipient user IDs; provide at least two recipients'),
+const inputSchema = z.object({
+    user_ids: z
+        .array(idSchema)
+        .min(2)
+        .max(7)
+        .describe(
+            'Recipient user IDs; provide at least two recipients. The authenticated user is included automatically. Do not duplicate IDs.',
+        ),
     message: z.string().min(1).describe('Message in Mattermost Markdown'),
     root_id: idSchema.optional().describe('Optional root post ID for a reply'),
-};
+});
 
 export class SendGroupMessageTool extends Tool<typeof inputSchema, ToolResult> {
     constructor(client: MattermostClient) {
