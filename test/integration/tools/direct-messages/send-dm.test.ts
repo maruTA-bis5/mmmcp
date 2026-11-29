@@ -1,49 +1,49 @@
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
-import { SendDmTool } from '../../../../src/tools/direct-messages/send-dm.js';
-import { execute, type ToolResult, ToolResultSchema } from '../../../../src/tools/shared.js';
-import { getAdminAccessToken, getMattermostUrl, getUserAccessToken } from '../../testShared.js';
+import { type SendDmOutput, SendDmTool } from '../../../../src/tools/direct-messages/send-dm.js';
+import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
-describe('send_dm tool', () => {
-    it('should send a direct message to a Mattermost user', async () => {
-        const client = await MattermostClient.create({
-            url: getMattermostUrl(),
-            auth: { token: getAdminAccessToken() },
-        });
-        const userClient = await MattermostClient.create({
-            url: getMattermostUrl(),
-            auth: { token: getUserAccessToken() },
-        });
-        const user = await userClient.api.getMe();
-        const me = await client.api.getMe();
-        const channel = await client.api.createDirectChannel([me.id, user.id]);
-        const message = `Integration direct message ${Date.now().toString(36)}`;
+describe(
+    'send_dm tool',
+    toolTest(
+        client => new SendDmTool(client),
+        context => {
+            it('should send a direct message and return only the post id', async () => {
+                const adminClient = await MattermostClient.create({
+                    url: getMattermostUrl(),
+                    auth: { token: getAdminAccessToken() },
+                });
+                const recipient = await adminClient.api.getMe();
+                const client = context.mattermostClient;
+                const me = await client.api.getMe();
+                const channel = await client.api.createDirectChannel([me.id, recipient.id]);
+                const message = `Integration direct message ${Date.now().toString(36)}`;
+                const input = {
+                    user_id: recipient.id,
+                    message,
+                };
 
-        try {
-            const sendDmTool = new SendDmTool(client);
-            const input = {
-                user_id: user.id,
-                message,
-            };
+                try {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'send_dm',
+                        arguments: input,
+                    });
 
-            const result: ToolResult = await execute(() => sendDmTool.definition.handler(client, input));
-
-            expect(ToolResultSchema.safeParse(result).success).toBe(true);
-            expect(result.content).lengthOf(1);
-            const posts = await client.api.getPosts(channel.id, 0, 100);
-            const post = Object.values(posts.posts).find(item => item.message === input.message);
-            expect(post).toBeDefined();
-            expect(result.content[0]?.text).toEqual(`Post ID: ${post?.id}
-Channel ID: ${post?.channel_id}
-User ID: ${post?.user_id}
-Message: ${post?.message}
-Root ID: ${post?.root_id}`);
-        } finally {
-            const posts = await client.api.getPosts(channel.id, 0, 100);
-            const post = Object.values(posts.posts).find(item => item.message === message);
-            if (post) {
-                await client.api.deletePost(post.id);
-            }
-        }
-    });
-});
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const posts = await client.api.getPosts(channel.id, 0, 100);
+                    const post = Object.values(posts.posts).find(item => item.message === input.message);
+                    expect(post).toBeDefined();
+                    const expected: SendDmOutput = { postId: post?.id ?? '' };
+                    expect(toolResult.structuredContent).toEqual(expected);
+                } finally {
+                    const posts = await client.api.getPosts(channel.id, 0, 100);
+                    const post = Object.values(posts.posts).find(item => item.message === message);
+                    if (post) {
+                        await client.api.deletePost(post.id);
+                    }
+                }
+            });
+        },
+    ),
+);
