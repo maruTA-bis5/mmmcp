@@ -4,6 +4,8 @@ import { Client4 } from '@mattermost/client';
 import type { UserProfile } from '@mattermost/types/users';
 import type { TestProject } from 'vitest/node';
 
+import { newUserProfile } from './userProfile.js';
+
 const execFile = util.promisify(child_process.execFile);
 const mattermostUrl = 'http://127.0.0.1:8065';
 
@@ -67,48 +69,4 @@ export async function teardown(): Promise<void> {
     }
     await execFile('docker', ['compose', '-f', 'compose-test.yml', 'down', '--volumes']);
     console.log('Docker compose down completed.');
-}
-
-function newUserProfile(username: string, email: string): UserProfile {
-    return {
-        id: '',
-        username: username,
-        password: `${username}-password`,
-        nickname: `${username}-nickname`,
-        first_name: `${username}-first`,
-        last_name: `${username}-last`,
-        email: email,
-        position: '',
-        mfa_active: false,
-        last_activity_at: 0,
-        is_bot: false,
-        bot_description: '',
-        terms_of_service_id: '',
-        terms_of_service_create_at: 0,
-        create_at: 0,
-        update_at: 0,
-        delete_at: 0,
-        roles: 'system_user',
-        auth_data: '',
-        auth_service: '',
-        last_password_update: 0,
-        last_picture_update: 0,
-        locale: 'en',
-        timezone: { automaticTimezone: '', manualTimezone: '', useAutomaticTimezone: '' },
-        notify_props: {
-            desktop: 'default',
-            desktop_sound: 'default',
-            calls_desktop_sound: 'true',
-            email: 'true',
-            mark_unread: 'all',
-            push: 'default',
-            push_status: 'online',
-            comments: 'any',
-            first_name: 'true',
-            channel: 'true',
-            mention_keys: '',
-            highlight_keys: '',
-        },
-        props: {},
-    };
 }
