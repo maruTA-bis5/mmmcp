@@ -100,7 +100,7 @@ These tools are always available.
 | `get_user_teams` | Gets the authenticated user's team memberships. |
 | `get_user_channels` | Gets the available channels in a specified team. |
 | `get_channel_info` | Gets channel details. |
-| `get_channel_members` | Gets channel members. |
+| `get_channel_members` | Gets channel members with usernames and pagination. |
 | `get_team_info` | Gets team details. |
 | `get_team_members` | Gets team members. |
 | `read_channel` | Gets recent channel posts. |

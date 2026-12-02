@@ -17,6 +17,7 @@ export type MattermostApi = Pick<
     | 'getMyChannels'
     | 'getChannel'
     | 'getChannelMembers'
+    | 'getChannelStats'
     | 'getTeam'
     | 'getTeamMembers'
     | 'getTeamStats'
