@@ -1,33 +1,57 @@
+import type { Post } from '@mattermost/types/posts';
 import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
-import { execute, idSchema, type ToolServer } from '../shared.js';
+import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
+import { Tool } from '../tool.js';
 
-const inputSchema = {
-    user_ids: z.array(idSchema).min(2).max(8).describe('Recipient user IDs; provide at least two recipients'),
+const inputSchema = z.strictObject({
+    user_ids: z
+        .array(idSchema)
+        .min(2)
+        .max(7)
+        .describe(
+            'Recipient user IDs; provide at least two recipients. The authenticated user is included automatically. Do not duplicate IDs.',
+        ),
     message: z.string().min(1).describe('Message in Mattermost Markdown'),
     root_id: idSchema.optional().describe('Optional root post ID for a reply'),
-};
+});
+type SendGroupMessageInput = z.infer<typeof inputSchema>;
 
-export function registerSendGroupMessageTool(server: ToolServer, client: MattermostClient): void {
-    server.registerTool(
-        'send_group_message',
-        {
+export const SendGroupMessageOutputSchema = z.strictObject({
+    postId: idSchema.describe('The created post ID'),
+});
+export type SendGroupMessageOutput = z.infer<typeof SendGroupMessageOutputSchema>;
+
+export class SendGroupMessageTool extends Tool<
+    SendGroupMessageInput,
+    SendGroupMessageOutput,
+    StructuredToolResult<SendGroupMessageOutput>
+> {
+    constructor(client: MattermostClient) {
+        super(client, {
+            name: 'send_group_message',
             description: 'Send a group direct message. The authenticated user is included automatically.',
             inputSchema,
-        },
-        async ({ user_ids, message, root_id }: z.infer<z.ZodObject<typeof inputSchema>>) =>
-            execute(async () => {
-                const me = await client.api.getMe();
-                const channel = await client.api.createGroupChannel(uniqueUserIds([me.id, ...user_ids]));
-                return client.api.createPost({
-                    channel_id: channel.id,
-                    message,
-                    ...(root_id === undefined ? {} : { root_id }),
-                });
-            }),
-    );
+            outputSchema: SendGroupMessageOutputSchema,
+            handler: sendGroupMessage,
+        });
+    }
+}
+
+async function sendGroupMessage(
+    client: MattermostClient,
+    { user_ids, message, root_id }: SendGroupMessageInput,
+): Promise<StructuredToolResult<SendGroupMessageOutput>> {
+    const me = await client.api.getMe();
+    const channel = await client.api.createGroupChannel(uniqueUserIds([me.id, ...user_ids]));
+    const post: Post = await client.api.createPost({
+        channel_id: channel.id,
+        message,
+        ...(root_id === undefined ? {} : { root_id }),
+    });
+    return toolStructuredResult({ postId: post.id });
 }
 
 function uniqueUserIds(userIds: string[]): string[] {
