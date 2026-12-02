@@ -7,7 +7,7 @@ export type {
 } from '@mattermost/types/channels';
 export type { FileInfo } from '@mattermost/types/files';
 export type { Post, PostList, PostSearchResults } from '@mattermost/types/posts';
-export type { Team, TeamMembership } from '@mattermost/types/teams';
+export type { Team, TeamMembership, TeamStats } from '@mattermost/types/teams';
 export type { UserProfile } from '@mattermost/types/users';
 
 export type MattermostApi = Pick<
@@ -19,6 +19,7 @@ export type MattermostApi = Pick<
     | 'getChannelMembers'
     | 'getTeam'
     | 'getTeamMembers'
+    | 'getTeamStats'
     | 'getPosts'
     | 'getPaginatedPostThread'
     | 'getProfilesByIds'
