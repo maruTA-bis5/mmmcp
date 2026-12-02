@@ -61,6 +61,14 @@ function runTool(client: MattermostClient, input: ToolInput) {
 }
 
 describe('get_team_members tool', () => {
+    it('rejects invalid pagination values', () => {
+        const { client } = fakeClient({ members: [] });
+        const { inputSchema } = new GetTeamMembersTool(client).definition;
+
+        expect(inputSchema.safeParse({ team_id: 'team-id', page: -1 }).success).toBe(false);
+        expect(inputSchema.safeParse({ team_id: 'team-id', per_page: 201 }).success).toBe(false);
+    });
+
     it('returns structured members and resolves usernames with a deduplicated profile lookup', async () => {
         const { client, api } = fakeClient({
             members: [teamMembership('user-1'), teamMembership('user-2'), teamMembership('user-1')],
@@ -122,6 +130,24 @@ describe('get_team_members tool', () => {
         expect(result.structuredContent).not.toHaveProperty('nextPage');
     });
 
+    it('does not return a next page when the returned page is short', async () => {
+        const { client, api } = fakeClient({
+            members: [teamMembership('user-1')],
+            totalMemberCount: 100,
+        });
+
+        const result = await runTool(client, { team_id: 'team-id', page: 0, per_page: 2 });
+
+        expect(result.structuredContent).toMatchObject({
+            teamId: 'team-id',
+            page: 0,
+            perPage: 2,
+            hasNext: false,
+        });
+        expect(result.structuredContent).not.toHaveProperty('nextPage');
+        expect(api.getTeamStats).toHaveBeenCalledWith('team-id');
+    });
+
     it('uses the default pagination values and returns no next page for an empty team', async () => {
         const { client, api } = fakeClient({ members: [], totalMemberCount: 10 });
 
@@ -148,17 +174,28 @@ describe('get_team_members tool', () => {
 
         const result = await runTool(client, { team_id: 'team-id' });
 
-        expect(result.structuredContent?.members).toEqual([
+        expect(result.structuredContent).toBeDefined();
+        expect(result.structuredContent.members).toEqual([
             { userId: 'user-1', username: 'user-1', roles: 'team_user' },
         ]);
     });
 
-    it('does not return misleading pagination when team stats cannot be loaded', async () => {
+    it('falls back to a full-page continuation when team stats cannot be loaded', async () => {
         const { client } = fakeClient({
-            members: [teamMembership('user-1')],
+            members: [teamMembership('user-1'), teamMembership('user-2')],
             statsError: new Error('team stats unavailable'),
         });
 
-        await expect(runTool(client, { team_id: 'team-id' })).rejects.toThrow('team stats unavailable');
+        const result = await runTool(client, { team_id: 'team-id', per_page: 2 });
+
+        expect(result.structuredContent).toBeDefined();
+        expect(result.structuredContent).toMatchObject({
+            teamId: 'team-id',
+            page: 0,
+            perPage: 2,
+            hasNext: true,
+            nextPage: 1,
+        });
+        expect(result.structuredContent.members).toHaveLength(2);
     });
 });

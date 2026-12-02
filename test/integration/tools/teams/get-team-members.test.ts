@@ -88,6 +88,12 @@ describe(
                     expect(nextPage).not.toHaveProperty('nextPage');
                     expect(nextPage.members).toHaveLength(1);
                     expect(nextPage.members[0]?.userId).not.toBe(firstPage.members[0]?.userId);
+                    expect([...firstPage.members, ...nextPage.members]).toContainEqual(
+                        expect.objectContaining({
+                            userId: generalUser.id,
+                            username: generalUser.username,
+                        }),
+                    );
                 } finally {
                     await client.api.deleteTeam(team.id);
                 }

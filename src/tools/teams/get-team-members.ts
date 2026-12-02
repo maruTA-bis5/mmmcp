@@ -4,17 +4,13 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
-import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
+import { idSchema, paginationSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.strictObject({
     team_id: idSchema.describe('Team ID'),
-    page: z.number().int().min(0).default(0).describe('Zero-based page number. Defaults to 0.'),
-    per_page: z
-        .number()
-        .int()
-        .min(1)
-        .max(200)
+    page: paginationSchema.page.default(0).describe('Zero-based page number. Defaults to 0.'),
+    per_page: paginationSchema.per_page
         .default(60)
         .describe('Number of members per page. Defaults to 60. Reuse this value when requesting the next page.'),
 });
@@ -23,7 +19,11 @@ type GetTeamMembersInput = z.infer<typeof inputSchema>;
 export const GetTeamMemberSchema = z.strictObject({
     userId: idSchema.describe('The user ID'),
     username: z.string().min(1).describe('The username, or the user ID if the profile is unavailable'),
-    roles: z.string().describe('The team membership roles'),
+    roles: z
+        .string()
+        .describe(
+            'The team membership roles; may be empty for other members if the authenticated user cannot view team roles',
+        ),
 });
 export type GetTeamMember = z.infer<typeof GetTeamMemberSchema>;
 
@@ -69,9 +69,7 @@ async function getTeamMembers(
     const members: TeamMembership[] = await client.api.getTeamMembers(team_id, currentPage, perPage);
     const [usernames, hasNext] = await Promise.all([
         usernamesById(client, members),
-        members.length === 0
-            ? Promise.resolve(false)
-            : client.api.getTeamStats(team_id).then(stats => (currentPage + 1) * perPage < stats.total_member_count),
+        hasNextPage(client, team_id, currentPage, perPage, members),
     ]);
 
     return toolStructuredResult({
@@ -86,6 +84,25 @@ async function getTeamMembers(
         hasNext,
         ...(hasNext ? { nextPage: currentPage + 1 } : {}),
     });
+}
+
+async function hasNextPage(
+    client: MattermostClient,
+    teamId: string,
+    page: number,
+    perPage: number,
+    members: TeamMembership[],
+): Promise<boolean> {
+    if (members.length === 0) {
+        return false;
+    }
+
+    try {
+        const stats = await client.api.getTeamStats(teamId);
+        return members.length === perPage && (page + 1) * perPage < stats.total_member_count;
+    } catch {
+        return members.length === perPage;
+    }
 }
 
 async function usernamesById(client: MattermostClient, members: TeamMembership[]): Promise<Map<string, string>> {
