@@ -11,7 +11,7 @@ import { SearchPostsTool } from './posts/search-posts.js';
 import { GetServerInfoTool } from './server/get-server-info.js';
 import type { ToolServer } from './shared.js';
 import { GetTeamInfoTool } from './teams/get-team-info.js';
-import { registerGetTeamMembersTool } from './teams/get-team-members.js';
+import { GetTeamMembersTool } from './teams/get-team-members.js';
 import { registerTool } from './tool.js';
 import { GetUserTeamsTool } from './users/get-user-teams.js';
 import { SearchUsersTool } from './users/search-users.js';
@@ -27,7 +27,7 @@ export function registerReadonlyTools(server: ToolServer, client: MattermostClie
     registerTool(server, new GetChannelInfoTool(client));
     registerGetChannelMembersTool(server, client);
     registerTool(server, new GetTeamInfoTool(client));
-    registerGetTeamMembersTool(server, client);
+    registerTool(server, new GetTeamMembersTool(client));
     registerTool(server, new ReadChannelTool(client));
     registerTool(server, new ReadThreadTool(client));
     registerTool(server, new SearchUsersTool(client));
