@@ -93,13 +93,13 @@ async function hasNextPage(
     perPage: number,
     members: ChannelMembership[],
 ): Promise<boolean> {
-    if (members.length === 0) {
+    if (members.length < perPage) {
         return false;
     }
 
     try {
-        const stats = await client.api.getChannelStats(channelId);
-        return members.length === perPage && (page + 1) * perPage < stats.member_count;
+        const nextMembers = await client.api.getChannelMembers(channelId, page + 1, perPage);
+        return nextMembers.length > 0;
     } catch {
         return members.length === perPage;
     }
