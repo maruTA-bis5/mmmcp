@@ -1,14 +1,15 @@
 import type { ChannelMembership } from '@mattermost/types/channels';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
-import { execute, idSchema, paginationSchema, type ToolResult, toolTextResult } from '../shared.js';
+import { idSchema, type PlainToolResult, paginationSchema, toolTextResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = { channel_id: idSchema.describe('Channel ID'), ...paginationSchema };
+const inputSchema = z.object({ channel_id: idSchema.describe('Channel ID'), ...paginationSchema });
+type GetChannelMembersInput = z.infer<typeof inputSchema>;
 
-export class GetChannelMembersTool extends Tool<typeof inputSchema, ToolResult> {
+export class GetChannelMembersTool extends Tool<GetChannelMembersInput, never, PlainToolResult> {
     constructor(client: MattermostClient) {
         super(client, {
             name: 'get_channel_members',
@@ -21,17 +22,15 @@ export class GetChannelMembersTool extends Tool<typeof inputSchema, ToolResult> 
 
 async function getChannelMembers(
     client: MattermostClient,
-    { channel_id, page, per_page }: z.infer<z.ZodObject<typeof inputSchema>>,
-): Promise<ToolResult> {
-    return execute(async () => {
-        const members: ChannelMembership[] = await client.api.getChannelMembers(channel_id, page, per_page);
-        return toolTextResult(
-            members
-                .map(
-                    member =>
-                        `User ID: ${member.user_id}\nChannel ID: ${member.channel_id}\nRoles: ${member.roles}\nChannel Admin: ${member.scheme_admin}\nChannel User: ${member.scheme_user}`,
-                )
-                .join('\n\n'),
-        );
-    });
+    { channel_id, page, per_page }: GetChannelMembersInput,
+): Promise<PlainToolResult> {
+    const members: ChannelMembership[] = await client.api.getChannelMembers(channel_id, page, per_page);
+    return toolTextResult(
+        members
+            .map(
+                member =>
+                    `User ID: ${member.user_id}\nChannel ID: ${member.channel_id}\nRoles: ${member.roles}\nChannel Admin: ${member.scheme_admin}\nChannel User: ${member.scheme_user}`,
+            )
+            .join('\n\n'),
+    );
 }
