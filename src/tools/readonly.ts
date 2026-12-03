@@ -1,7 +1,7 @@
 import type { MattermostClient } from '../mattermost/client.js';
 
 import { GetChannelInfoTool } from './channels/get-channel-info.js';
-import { registerGetChannelMembersTool } from './channels/get-channel-members.js';
+import { GetChannelMembersTool } from './channels/get-channel-members.js';
 import { GetUserChannelsTool } from './channels/get-user-channels.js';
 import { DownloadFileTool } from './files/download-file.js';
 import { ReadFileInfoTool } from './files/read-file-info.js';
@@ -25,7 +25,7 @@ export function registerReadonlyTools(server: ToolServer, client: MattermostClie
     registerTool(server, new GetUserTeamsTool(client));
     registerTool(server, new GetUserChannelsTool(client));
     registerTool(server, new GetChannelInfoTool(client));
-    registerGetChannelMembersTool(server, client);
+    registerTool(server, new GetChannelMembersTool(client));
     registerTool(server, new GetTeamInfoTool(client));
     registerTool(server, new GetTeamMembersTool(client));
     registerTool(server, new ReadChannelTool(client));
