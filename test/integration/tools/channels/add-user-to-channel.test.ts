@@ -6,6 +6,7 @@ import {
     AddUserToChannelTool,
 } from '../../../../src/tools/channels/add-user-to-channel.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -67,6 +68,20 @@ describe(
                     await client.api.deleteTeam(team.id);
                 }
             });
+
+            it('should add a user identified by username to a channel identified by names', () =>
+                withNameFixture(async ({ team, channel, admin, adminClient }) => {
+                    await adminClient.api.addToTeam(team.id, admin.id);
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'add_user_to_channel',
+                        arguments: { channel_name: channel.name, team_name: team.name, username: `@${admin.username}` },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    expect(toolResult.structuredContent).toEqual({ channelId: channel.id, userId: admin.id });
+                    const members = await adminClient.api.getChannelMembers(channel.id, 0, 100);
+                    expect(members.map(member => member.user_id)).toContain(admin.id);
+                }));
         },
     ),
 );

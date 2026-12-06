@@ -6,6 +6,9 @@ import type { MattermostClient } from '../src/mattermost/client.js';
 import { type SearchPostsOutput, SearchPostsTool } from '../src/tools/posts/search-posts.js';
 import type { ToolResult } from '../src/tools/shared.js';
 
+const TEAM_ID = 'teamidteamidteamidteamid12';
+const CHANNEL_ID = 'channelidchannelidchannel1';
+
 interface RecordedSearch {
     teamId: string;
     params: Record<string, unknown>;
@@ -33,7 +36,7 @@ describe('search_posts tool request building', () => {
         const searches: RecordedSearch[] = [];
 
         await runTool(fakeClient(searches), {
-            team_id: 'team-id',
+            team_id: TEAM_ID,
             terms: 'needle',
             filters: {
                 from: ['general', 'user-id'],
@@ -47,7 +50,7 @@ describe('search_posts tool request building', () => {
 
         expect(searches).toEqual([
             {
-                teamId: 'team-id',
+                teamId: TEAM_ID,
                 params: {
                     terms: 'needle from:general from:user-id in:town-square -draft -"two words" -"from:alice" -"in:town-square" on:2024-01-31 before:2024-01-15 after:2023-12-01',
                 },
@@ -62,7 +65,7 @@ describe('search_posts tool request building', () => {
             const searches: RecordedSearch[] = [];
 
             await runTool(fakeClient(searches), {
-                team_id: 'team-id',
+                team_id: TEAM_ID,
                 terms: 'needle',
                 time_zone_offset: 2 * 60 * 60,
                 filters: { on: 'today', after: 'yesterday' },
@@ -79,7 +82,7 @@ describe('search_posts tool request building', () => {
 
     it('should reject filter values that Mattermost cannot parse unambiguously', () => {
         const { inputSchema } = new SearchPostsTool(fakeClient([])).definition;
-        const baseInput = { team_id: 'team-id', terms: 'needle' };
+        const baseInput = { team_id: TEAM_ID, terms: 'needle' };
 
         expect(inputSchema.safeParse({ ...baseInput, filters: { not: ['say "hi"'] } }).success).toBe(false);
         expect(inputSchema.safeParse({ ...baseInput, filters: { from: ['a"b'] } }).success).toBe(false);
@@ -91,7 +94,7 @@ describe('search_posts tool request building', () => {
     it('should send only terms when no optional parameter is supplied', async () => {
         const searches: RecordedSearch[] = [];
 
-        await runTool(fakeClient(searches), { team_id: 'team-id', terms: 'needle' });
+        await runTool(fakeClient(searches), { team_id: TEAM_ID, terms: 'needle' });
 
         expect(searches[0]?.params).toEqual({ terms: 'needle' });
     });
@@ -100,7 +103,7 @@ describe('search_posts tool request building', () => {
         const searches: RecordedSearch[] = [];
 
         await runTool(fakeClient(searches), {
-            team_id: 'team-id',
+            team_id: TEAM_ID,
             terms: 'needle',
             is_or_search: true,
             include_deleted_channels: true,
@@ -120,7 +123,7 @@ describe('search_posts tool request building', () => {
     });
 
     it('should return an empty post list when the search has no result', async () => {
-        const result = await runTool(fakeClient([]), { team_id: 'team-id', terms: 'needle' });
+        const result = await runTool(fakeClient([]), { team_id: TEAM_ID, terms: 'needle' });
 
         expect(result.structuredContent).toEqual({ posts: [] });
     });
@@ -153,7 +156,7 @@ describe('search_posts tool request building', () => {
             },
         } as unknown as MattermostClient;
 
-        const result = await runTool(client, { team_id: 'team-id', terms: 'needle' });
+        const result = await runTool(client, { team_id: TEAM_ID, terms: 'needle' });
 
         const expected: SearchPostsOutput = {
             posts: [
@@ -173,7 +176,7 @@ function fakePost(overrides: Partial<Post>): Post {
         delete_at: 0,
         edit_at: 0,
         user_id: 'user-id',
-        channel_id: 'channel-id',
+        channel_id: CHANNEL_ID,
         root_id: '',
         original_id: '',
         message: '',

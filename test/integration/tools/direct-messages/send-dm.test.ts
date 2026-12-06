@@ -44,6 +44,31 @@ describe(
                     }
                 }
             });
+
+            it('should identify the recipient by username', async () => {
+                const adminClient = await MattermostClient.create({
+                    url: getMattermostUrl(),
+                    auth: { token: getAdminAccessToken() },
+                });
+                const admin = await adminClient.api.getMe();
+                const client = context.mattermostClient;
+                const me = await client.api.getMe();
+                const channel = await client.api.createDirectChannel([me.id, admin.id]);
+                const message = `Integration direct message by name ${Date.now().toString(36)}`;
+                const toolResult = await context.mcpClient.callTool({
+                    name: 'send_dm',
+                    arguments: { username: admin.username.toUpperCase(), message },
+                });
+
+                expectToolResultIsError(toolResult).toBeFalsy();
+                const posts = await client.api.getPosts(channel.id, 0, 100);
+                const post = Object.values(posts.posts).find(item => item.message === message);
+                expect(post).toBeDefined();
+                expect(toolResult.structuredContent).toEqual({ postId: post?.id ?? '' });
+                if (post) {
+                    await client.api.deletePost(post.id);
+                }
+            });
         },
     ),
 );

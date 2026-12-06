@@ -129,6 +129,45 @@ The following tools are exposed only in writable mode, which is the default.
 | `send_dm` | Sends a direct message to a user. |
 | `send_group_message` | Sends a group direct message to multiple users. |
 
+## Identifying resources
+
+Teams, channels, and users can be specified either by ID or by name. `team_name` and `channel_name` are the URL names (slugs), and `username` is the login name, not the display name. When both an ID and a name are given for the same kind of resource, the ID is used.
+
+Team:
+
+```json
+{ "team_id": "o3n5xz9u8jgcpyuk1qxwhgpm8y" }
+{ "team_name": "engineering" }
+```
+
+Channel (a `channel_name` also needs `team_id` or `team_name`, because channel names are unique only within a team):
+
+```json
+{ "channel_id": "hd4r1k7s9tdr3byq6ftzymx5ao" }
+{ "channel_name": "town-square", "team_name": "engineering" }
+{ "channel_name": "town-square", "team_id": "o3n5xz9u8jgcpyuk1qxwhgpm8y" }
+```
+
+User (a leading `@` is ignored):
+
+```json
+{ "user_id": "w7b1c4m2pfgh8xzq5n9jtkr6ie" }
+{ "username": "alice" }
+{ "username": "@alice" }
+```
+
+`send_group_message` takes `user_ids` and/or `usernames`, which are combined (2 to 7 distinct recipients):
+
+```json
+{ "usernames": ["alice", "bob"], "message": "Hello" }
+```
+
+`search_users` accepts `team_name`, `not_in_team_name`, and `in_channel_name` in addition to the ID parameters. `in_channel_name` requires `team_id` or `team_name`:
+
+```json
+{ "term": "ali", "team_name": "engineering", "in_channel_name": "town-square" }
+```
+
 ## Development
 
 Install dependencies:

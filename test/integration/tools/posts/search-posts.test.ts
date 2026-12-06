@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type SearchPostsOutput, SearchPostsTool } from '../../../../src/tools/posts/search-posts.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 interface SearchFixture {
@@ -236,6 +237,19 @@ describe(
                     await fixture.adminClient.api.deleteTeam(fixture.teamId);
                 }
             });
+
+            it('should identify the team by team_name', () =>
+                withNameFixture(async ({ team, channel, adminClient }) => {
+                    const term = `byname${Date.now().toString(36)}`;
+                    const post = await adminClient.api.createPost({ channel_id: channel.id, message: term });
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'search_posts',
+                        arguments: { team_name: team.name, terms: term },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    expect(outputOf(toolResult).posts.map(p => p.postId)).toContain(post.id);
+                }));
         },
     ),
 );

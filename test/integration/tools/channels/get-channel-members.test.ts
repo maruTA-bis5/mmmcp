@@ -7,6 +7,7 @@ import {
     GetChannelMembersTool,
 } from '../../../../src/tools/channels/get-channel-members.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -125,6 +126,19 @@ describe(
                     await client.api.deleteTeam(team.id);
                 }
             });
+
+            it('should identify the channel by channel_name and team_name', () =>
+                withNameFixture(async ({ team, channel, general }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_channel_members',
+                        arguments: { channel_name: channel.name, team_name: team.name },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const output = toolResult.structuredContent as { channelId: string; members: { userId: string }[] };
+                    expect(output.channelId).toBe(channel.id);
+                    expect(output.members.map(member => member.userId)).toContain(general.id);
+                }));
         },
     ),
 );

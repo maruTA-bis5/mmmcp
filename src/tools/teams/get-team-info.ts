@@ -3,10 +3,11 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { resolveTeam, teamRefFields } from '../resolve.js';
 import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = z.strictObject({ team_id: idSchema.describe('Team ID') });
+const inputSchema = z.strictObject({ ...teamRefFields });
 type GetTeamInfoInput = z.infer<typeof inputSchema>;
 
 export const GetTeamInfoOutputSchema = z.strictObject({
@@ -26,7 +27,8 @@ export class GetTeamInfoTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'get_team_info',
-            description: 'Get details for a Mattermost team.',
+            description:
+                'Get details for a Mattermost team. Identify the team by team_id or team_name (URL name / slug).',
             inputSchema,
             outputSchema: GetTeamInfoOutputSchema,
             handler: getTeamInfo,
@@ -36,9 +38,9 @@ export class GetTeamInfoTool extends Tool<
 
 async function getTeamInfo(
     client: MattermostClient,
-    { team_id }: GetTeamInfoInput,
+    input: GetTeamInfoInput,
 ): Promise<StructuredToolResult<GetTeamInfoOutput>> {
-    const team: Team = await client.api.getTeam(team_id);
+    const team: Team = await client.api.getTeam(await resolveTeam(client, input));
     const output: GetTeamInfoOutput = {
         teamId: team.id,
         displayName: team.display_name,

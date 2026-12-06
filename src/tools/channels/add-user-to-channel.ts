@@ -3,12 +3,13 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { channelRefFields, resolveChannel, resolveUser, userRefFields } from '../resolve.js';
 import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.strictObject({
-    channel_id: idSchema.describe('Channel ID'),
-    user_id: idSchema.describe('User ID'),
+    ...channelRefFields,
+    ...userRefFields,
     post_root_id: idSchema.optional().describe('Optional thread root post ID'),
 });
 type AddUserToChannelInput = z.infer<typeof inputSchema>;
@@ -27,7 +28,8 @@ export class AddUserToChannelTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'add_user_to_channel',
-            description: 'Add a user to a Mattermost channel.',
+            description:
+                'Add a user to a Mattermost channel. Identify the channel by channel_id, or by channel_name (URL name / slug) together with team_id or team_name. Identify the user by user_id or username (login name).',
             inputSchema,
             outputSchema: AddUserToChannelOutputSchema,
             handler: addUserToChannel,
@@ -37,8 +39,10 @@ export class AddUserToChannelTool extends Tool<
 
 async function addUserToChannel(
     client: MattermostClient,
-    { channel_id, user_id, post_root_id }: AddUserToChannelInput,
+    { post_root_id, user_id: userId, username, ...channelRef }: AddUserToChannelInput,
 ): Promise<StructuredToolResult<AddUserToChannelOutput>> {
+    const { channel_id } = await resolveChannel(client, channelRef);
+    const user_id = await resolveUser(client, { user_id: userId, username });
     const membership: ChannelMembership = await client.api.addToChannel(user_id, channel_id, post_root_id);
     return toolStructuredResult({ channelId: membership.channel_id, userId: membership.user_id });
 }

@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MattermostClient } from '../src/mattermost/client.js';
 import { type GetTeamMembersOutput, GetTeamMembersTool } from '../src/tools/teams/get-team-members.js';
 
+const TEAM_ID = 'teamidteamidteamidteamid12';
+
 interface FakeClientOptions {
     members: TeamMembership[];
     profiles?: UserProfile[];
@@ -48,7 +50,7 @@ function fakeClient({
 }
 
 function teamMembership(userId: string): TeamMembership {
-    return { team_id: 'team-id', user_id: userId, roles: 'team_user' } as TeamMembership;
+    return { team_id: TEAM_ID, user_id: userId, roles: 'team_user' } as TeamMembership;
 }
 
 function userProfile(id: string, username: string): UserProfile {
@@ -65,8 +67,8 @@ describe('get_team_members tool', () => {
         const { client } = fakeClient({ members: [] });
         const { inputSchema } = new GetTeamMembersTool(client).definition;
 
-        expect(inputSchema.safeParse({ team_id: 'team-id', page: -1 }).success).toBe(false);
-        expect(inputSchema.safeParse({ team_id: 'team-id', per_page: 201 }).success).toBe(false);
+        expect(inputSchema.safeParse({ team_id: TEAM_ID, page: -1 }).success).toBe(false);
+        expect(inputSchema.safeParse({ team_id: TEAM_ID, per_page: 201 }).success).toBe(false);
     });
 
     it('returns structured members and resolves usernames with a deduplicated profile lookup', async () => {
@@ -76,10 +78,10 @@ describe('get_team_members tool', () => {
             totalMemberCount: 3,
         });
 
-        const result = await runTool(client, { team_id: 'team-id', per_page: 3 });
+        const result = await runTool(client, { team_id: TEAM_ID, per_page: 3 });
 
         const expected: GetTeamMembersOutput = {
-            teamId: 'team-id',
+            teamId: TEAM_ID,
             members: [
                 { userId: 'user-1', username: 'alice', roles: 'team_user' },
                 { userId: 'user-2', username: 'user-2', roles: 'team_user' },
@@ -101,16 +103,16 @@ describe('get_team_members tool', () => {
             activeMemberCount: 2,
         });
 
-        const result = await runTool(client, { team_id: 'team-id', page: 0, per_page: 2 });
+        const result = await runTool(client, { team_id: TEAM_ID, page: 0, per_page: 2 });
 
         expect(result.structuredContent).toMatchObject({
-            teamId: 'team-id',
+            teamId: TEAM_ID,
             page: 0,
             perPage: 2,
             hasNext: true,
             nextPage: 1,
         });
-        expect(api.getTeamStats).toHaveBeenCalledWith('team-id');
+        expect(api.getTeamStats).toHaveBeenCalledWith(TEAM_ID);
     });
 
     it('omits nextPage on the last page', async () => {
@@ -119,10 +121,10 @@ describe('get_team_members tool', () => {
             totalMemberCount: 4,
         });
 
-        const result = await runTool(client, { team_id: 'team-id', page: 1, per_page: 2 });
+        const result = await runTool(client, { team_id: TEAM_ID, page: 1, per_page: 2 });
 
         expect(result.structuredContent).toMatchObject({
-            teamId: 'team-id',
+            teamId: TEAM_ID,
             page: 1,
             perPage: 2,
             hasNext: false,
@@ -136,28 +138,28 @@ describe('get_team_members tool', () => {
             totalMemberCount: 100,
         });
 
-        const result = await runTool(client, { team_id: 'team-id', page: 0, per_page: 2 });
+        const result = await runTool(client, { team_id: TEAM_ID, page: 0, per_page: 2 });
 
         expect(result.structuredContent).toMatchObject({
-            teamId: 'team-id',
+            teamId: TEAM_ID,
             page: 0,
             perPage: 2,
             hasNext: false,
         });
         expect(result.structuredContent).not.toHaveProperty('nextPage');
-        expect(api.getTeamStats).toHaveBeenCalledWith('team-id');
+        expect(api.getTeamStats).toHaveBeenCalledWith(TEAM_ID);
     });
 
     it('uses the default pagination values and returns no next page for an empty team', async () => {
         const { client, api } = fakeClient({ members: [], totalMemberCount: 10 });
 
-        const result = await runTool(client, { team_id: 'team-id' });
+        const result = await runTool(client, { team_id: TEAM_ID });
 
-        expect(api.getTeamMembers).toHaveBeenCalledWith('team-id', 0, 60);
+        expect(api.getTeamMembers).toHaveBeenCalledWith(TEAM_ID, 0, 60);
         expect(api.getProfilesByIds).not.toHaveBeenCalled();
         expect(api.getTeamStats).not.toHaveBeenCalled();
         expect(result.structuredContent).toEqual({
-            teamId: 'team-id',
+            teamId: TEAM_ID,
             members: [],
             page: 0,
             perPage: 60,
@@ -172,7 +174,7 @@ describe('get_team_members tool', () => {
             profileLookupError: new Error('profile lookup failed'),
         });
 
-        const result = await runTool(client, { team_id: 'team-id' });
+        const result = await runTool(client, { team_id: TEAM_ID });
 
         expect(result.structuredContent).toBeDefined();
         expect(result.structuredContent.members).toEqual([
@@ -186,11 +188,11 @@ describe('get_team_members tool', () => {
             statsError: new Error('team stats unavailable'),
         });
 
-        const result = await runTool(client, { team_id: 'team-id', per_page: 2 });
+        const result = await runTool(client, { team_id: TEAM_ID, per_page: 2 });
 
         expect(result.structuredContent).toBeDefined();
         expect(result.structuredContent).toMatchObject({
-            teamId: 'team-id',
+            teamId: TEAM_ID,
             page: 0,
             perPage: 2,
             hasNext: true,

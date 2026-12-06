@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type ReadChannelOutput, ReadChannelTool } from '../../../../src/tools/posts/read-channel.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 interface ChannelFixture {
@@ -160,6 +161,21 @@ describe(
                     await fixture.adminClient.api.deleteTeam(fixture.teamId);
                 }
             });
+
+            it('should identify the channel by channel_name and team_name', () =>
+                withNameFixture(async ({ team, channel, adminClient }) => {
+                    const post = await adminClient.api.createPost({
+                        channel_id: channel.id,
+                        message: 'Integration post by name',
+                    });
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'read_channel',
+                        arguments: { channel_name: channel.name, team_name: team.name },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    expect(outputOf(toolResult).posts.map(p => p.postId)).toContain(post.id);
+                }));
         },
     ),
 );

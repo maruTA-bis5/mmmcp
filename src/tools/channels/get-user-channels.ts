@@ -2,10 +2,11 @@ import type { ServerChannel } from '@mattermost/types/channels';
 import { z } from 'zod';
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { resolveTeam, teamRefFields } from '../resolve.js';
 import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = z.strictObject({ team_id: idSchema.describe('Team ID') });
+const inputSchema = z.strictObject({ ...teamRefFields });
 type GetUserChannelsInput = z.infer<typeof inputSchema>;
 
 const ChannelSchema = z.strictObject({
@@ -27,7 +28,8 @@ export class GetUserChannelsTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'get_user_channels',
-            description: 'List channels available to the authenticated user in a team.',
+            description:
+                'List channels available to the authenticated user in a team. Identify the team by team_id or team_name (URL name / slug).',
             inputSchema,
             outputSchema: GetUserChannelsOutputSchema,
             handler: getUserChannels,
@@ -37,9 +39,9 @@ export class GetUserChannelsTool extends Tool<
 
 async function getUserChannels(
     client: MattermostClient,
-    { team_id }: GetUserChannelsInput,
+    input: GetUserChannelsInput,
 ): Promise<StructuredToolResult<GetUserChannelsOutput>> {
-    const channels: ServerChannel[] = await client.api.getMyChannels(team_id);
+    const channels: ServerChannel[] = await client.api.getMyChannels(await resolveTeam(client, input));
     const output: GetUserChannelsOutput = {
         channels: channels.map(channel => ({
             channelId: channel.id,

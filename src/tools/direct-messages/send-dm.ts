@@ -3,11 +3,12 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { resolveUser, userRefFields } from '../resolve.js';
 import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.strictObject({
-    user_id: idSchema.describe('Recipient user ID'),
+    ...userRefFields,
     message: z.string().min(1).describe('Message in Mattermost Markdown'),
     root_id: idSchema.optional().describe('Optional root post ID for a reply'),
 });
@@ -22,7 +23,8 @@ export class SendDmTool extends Tool<SendDmInput, SendDmOutput, StructuredToolRe
     constructor(client: MattermostClient) {
         super(client, {
             name: 'send_dm',
-            description: 'Send a direct message to one Mattermost user.',
+            description:
+                'Send a direct message to one Mattermost user. Identify the recipient by user_id or username (login name).',
             inputSchema,
             outputSchema: SendDmOutputSchema,
             handler: sendDm,
@@ -32,8 +34,9 @@ export class SendDmTool extends Tool<SendDmInput, SendDmOutput, StructuredToolRe
 
 async function sendDm(
     client: MattermostClient,
-    { user_id, message, root_id }: SendDmInput,
+    { message, root_id, ...userRef }: SendDmInput,
 ): Promise<StructuredToolResult<SendDmOutput>> {
+    const user_id = await resolveUser(client, userRef);
     const me = await client.api.getMe();
     const channel = await client.api.createDirectChannel([me.id, user_id]);
     const post: Post = await client.api.createPost({

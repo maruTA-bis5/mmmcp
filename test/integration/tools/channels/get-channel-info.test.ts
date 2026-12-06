@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type GetChannelInfoOutput, GetChannelInfoTool } from '../../../../src/tools/channels/get-channel-info.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { errorTextOf, withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -63,6 +64,55 @@ describe(
                     await client.api.deleteTeam(team.id);
                 }
             });
+
+            it('should identify the channel by channel_name and team_name', () =>
+                withNameFixture(async ({ team, channel }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_channel_info',
+                        arguments: { channel_name: channel.name, team_name: team.name },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    expect(toolResult.structuredContent).toMatchObject({
+                        channelId: channel.id,
+                        teamId: team.id,
+                        name: channel.name,
+                    });
+                }));
+
+            it('should identify the channel by channel_name and team_id', () =>
+                withNameFixture(async ({ team, channel }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_channel_info',
+                        arguments: { channel_name: channel.name, team_id: team.id },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    expect(toolResult.structuredContent).toMatchObject({ channelId: channel.id });
+                }));
+
+            it('should require a team reference with channel_name', () =>
+                withNameFixture(async ({ channel }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_channel_info',
+                        arguments: { channel_name: channel.name },
+                    });
+
+                    expectToolResultIsError(toolResult).toBe(true);
+                    expect(errorTextOf(toolResult)).toContain('VALIDATION_ERROR');
+                    expect(errorTextOf(toolResult)).toContain('team_name');
+                }));
+
+            it('should reject channel_id that does not belong to the given team', () =>
+                withNameFixture(async ({ channel }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_channel_info',
+                        arguments: { channel_id: channel.id, team_id: 'a'.repeat(26) },
+                    });
+
+                    expectToolResultIsError(toolResult).toBe(true);
+                    expect(errorTextOf(toolResult)).toContain('VALIDATION_ERROR');
+                }));
         },
     ),
 );

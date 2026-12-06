@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { resolveTeam, teamRefFields } from '../resolve.js';
 import { idSchema, paginationSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
@@ -50,7 +51,7 @@ const searchFiltersSchema = z.strictObject({
 type SearchFilters = z.infer<typeof searchFiltersSchema>;
 
 const inputSchema = z.strictObject({
-    team_id: idSchema.describe('Team ID'),
+    ...teamRefFields,
     terms: z.string().min(1).describe('Mattermost post search terms'),
     is_or_search: z.boolean().optional().describe('Match any term instead of all terms'),
     include_deleted_channels: z.boolean().optional().describe('Include posts from archived channels'),
@@ -98,7 +99,7 @@ export class SearchPostsTool extends Tool<
         super(client, {
             name: 'search_posts',
             description:
-                'Search posts in a Mattermost team. Query terms use Mattermost search syntax, and structured filters are converted into Mattermost search modifiers before the request is sent.',
+                'Search posts in a Mattermost team. Identify the team by team_id or team_name (URL name / slug). Query terms use Mattermost search syntax, and structured filters are converted into Mattermost search modifiers before the request is sent.',
             inputSchema,
             outputSchema: SearchPostsOutputSchema,
             handler: searchPosts,
@@ -109,7 +110,6 @@ export class SearchPostsTool extends Tool<
 async function searchPosts(
     client: MattermostClient,
     {
-        team_id,
         terms,
         filters,
         is_or_search,
@@ -117,8 +117,10 @@ async function searchPosts(
         time_zone_offset,
         page,
         per_page,
+        ...teamRef
     }: SearchPostsInput,
 ): Promise<StructuredToolResult<SearchPostsOutput>> {
+    const team_id = await resolveTeam(client, teamRef);
     const searchResults: PostSearchResults = await client.api.searchPostsWithParams(team_id, {
         terms: buildSearchTerms(terms, filters, time_zone_offset),
         ...(is_or_search === undefined ? {} : { is_or_search }),

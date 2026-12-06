@@ -1,10 +1,11 @@
 import type { Channel } from '@mattermost/types/channels';
 import { z } from 'zod';
 import type { MattermostClient } from '../../mattermost/client.js';
+import { channelRefFields, resolveChannel } from '../resolve.js';
 import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
-const inputSchema = z.strictObject({ channel_id: idSchema.describe('Channel ID') });
+const inputSchema = z.strictObject({ ...channelRefFields });
 type GetChannelInfoInput = z.infer<typeof inputSchema>;
 
 export const GetChannelInfoOutputSchema = z.strictObject({
@@ -26,7 +27,8 @@ export class GetChannelInfoTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'get_channel_info',
-            description: 'Get details for a Mattermost channel.',
+            description:
+                'Get details for a Mattermost channel. Identify the channel by channel_id, or by channel_name (URL name / slug) together with team_id or team_name.',
             inputSchema,
             outputSchema: GetChannelInfoOutputSchema,
             handler: getChannelInfo,
@@ -36,8 +38,9 @@ export class GetChannelInfoTool extends Tool<
 
 async function getChannelInfo(
     client: MattermostClient,
-    { channel_id }: GetChannelInfoInput,
+    input: GetChannelInfoInput,
 ): Promise<StructuredToolResult<GetChannelInfoOutput>> {
+    const { channel_id } = await resolveChannel(client, input);
     const channel: Channel = await client.api.getChannel(channel_id);
     const output: GetChannelInfoOutput = {
         channelId: channel.id,
