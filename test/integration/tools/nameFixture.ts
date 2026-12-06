@@ -17,7 +17,7 @@ export interface NameFixture {
 
 /**
  * Creates a fresh team and public channel that the `general` user belongs to, runs `fn`, and deletes the team.
- * The `admin` user is not a member of the team.
+ * The `admin` user creates both, so it is also a member of the team and the channel.
  */
 export async function withNameFixture<T>(fn: (fixture: NameFixture) => Promise<T>): Promise<T> {
     const adminClient = await MattermostClient.create({
