@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import type { MattermostClient } from '../src/mattermost/client.js';
 import { SendGroupMessageTool } from '../src/tools/direct-messages/send-group-message.js';
@@ -19,8 +20,10 @@ function fakeClient() {
     return { client: { api } as unknown as MattermostClient, api };
 }
 
-function run(client: MattermostClient, input: Record<string, unknown>) {
-    return new SendGroupMessageTool(client).definition.handler(client, { message: 'hi', ...input } as never);
+async function run(client: MattermostClient, input: Record<string, unknown>) {
+    const { definition } = new SendGroupMessageTool(client);
+    const parsed = definition.inputSchema.parse({ message: 'hi', ...input });
+    return definition.handler(client, parsed);
 }
 
 describe('send_group_message recipient validation', () => {
@@ -54,6 +57,28 @@ describe('send_group_message recipient validation', () => {
         await run(client, { usernames: [...names, '@user0'] });
         expect(api.createGroupChannel).toHaveBeenCalledTimes(1);
         await expect(run(client, { usernames: [...names, 'user7'] })).rejects.toThrow(/2 to 7/);
+    });
+
+    it('accepts duplicate user_ids beyond seven entries when distinct recipients are within the limit', async () => {
+        const { client, api } = fakeClient();
+        await run(client, { user_ids: [...ids.slice(0, 7), ids[0]] });
+        expect(api.createGroupChannel).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects more than 50 entries per array at the schema level', async () => {
+        const { client, api } = fakeClient();
+        const many = Array.from({ length: 51 }, () => ids[0]);
+        await expect(run(client, { user_ids: many })).rejects.toBeInstanceOf(z.ZodError);
+        await expect(run(client, { usernames: many.map(() => 'user0') })).rejects.toBeInstanceOf(z.ZodError);
+        expect(api.createGroupChannel).not.toHaveBeenCalled();
+    });
+
+    it('accepts exactly 50 entries per array', async () => {
+        const { client, api } = fakeClient();
+        const fifty = Array.from({ length: 50 }, (_, i) => ids[i % 2]);
+        await run(client, { user_ids: fifty });
+        await run(client, { usernames: fifty.map((_, i) => `user${i % 2}`) });
+        expect(api.createGroupChannel).toHaveBeenCalledTimes(2);
     });
 
     it('rejects more than seven distinct recipients', async () => {
