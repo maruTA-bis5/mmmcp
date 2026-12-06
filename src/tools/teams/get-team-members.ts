@@ -4,11 +4,12 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { resolveTeam, teamRefFields } from '../resolve.js';
 import { idSchema, paginationSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.strictObject({
-    team_id: idSchema.describe('Team ID'),
+    ...teamRefFields,
     page: paginationSchema.page.default(0).describe('Zero-based page number. Defaults to 0.'),
     per_page: paginationSchema.per_page
         .default(60)
@@ -52,7 +53,8 @@ export class GetTeamMembersTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'get_team_members',
-            description: 'List members of a Mattermost team.',
+            description:
+                'List members of a Mattermost team. Identify the team by team_id or team_name (URL name / slug).',
             inputSchema,
             outputSchema: GetTeamMembersOutputSchema,
             handler: getTeamMembers,
@@ -62,8 +64,9 @@ export class GetTeamMembersTool extends Tool<
 
 async function getTeamMembers(
     client: MattermostClient,
-    { team_id, page, per_page }: GetTeamMembersInput,
+    { page, per_page, ...teamRef }: GetTeamMembersInput,
 ): Promise<StructuredToolResult<GetTeamMembersOutput>> {
+    const team_id = await resolveTeam(client, teamRef);
     const currentPage = page ?? 0;
     const perPage = per_page ?? 60;
     const members: TeamMembership[] = await client.api.getTeamMembers(team_id, currentPage, perPage);

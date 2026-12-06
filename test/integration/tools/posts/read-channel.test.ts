@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Post, PostList } from '@mattermost/types/posts';
 import type { Team } from '@mattermost/types/teams';
 import type { CallToolResult } from '@modelcontextprotocol/client';
@@ -5,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type ReadChannelOutput, ReadChannelTool } from '../../../../src/tools/posts/read-channel.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 interface ChannelFixture {
@@ -30,7 +32,7 @@ async function createChannelWithPosts(postCount: number): Promise<ChannelFixture
         url: getMattermostUrl(),
         auth: { token: getAdminAccessToken() },
     });
-    const suffix = Date.now().toString(36);
+    const suffix = randomUUID().replaceAll('-', '');
     const team = await adminClient.api.createTeam({
         id: '',
         create_at: 0,
@@ -160,6 +162,21 @@ describe(
                     await fixture.adminClient.api.deleteTeam(fixture.teamId);
                 }
             });
+
+            it('should identify the channel by channel_name and team_name', () =>
+                withNameFixture(async ({ team, channel, adminClient }) => {
+                    const post = await adminClient.api.createPost({
+                        channel_id: channel.id,
+                        message: 'Integration post by name',
+                    });
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'read_channel',
+                        arguments: { channel_name: channel.name, team_name: team.name },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    expect(outputOf(toolResult).posts.map(p => p.postId)).toContain(post.id);
+                }));
         },
     ),
 );

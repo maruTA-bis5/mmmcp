@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type CreateChannelOutput, CreateChannelTool } from '../../../../src/tools/channels/create-channel.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -15,7 +17,7 @@ describe(
                     url: getMattermostUrl(),
                     auth: { token: getAdminAccessToken() },
                 });
-                const suffix = Date.now().toString(36);
+                const suffix = randomUUID().replaceAll('-', '');
                 const team = await client.api.createTeam({
                     id: '',
                     create_at: 0,
@@ -56,6 +58,19 @@ describe(
                     await client.api.deleteTeam(team.id);
                 }
             });
+
+            it('should identify the team by team_name', () =>
+                withNameFixture(async ({ team, adminClient }) => {
+                    const name = `integration-by-name-${Date.now().toString(36)}`;
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'create_channel',
+                        arguments: { team_name: team.name, name, display_name: name, type: 'O' },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const created = await adminClient.api.getChannelByName(team.id, name);
+                    expect(toolResult.structuredContent).toEqual({ channelId: created.id });
+                }));
         },
     ),
 );

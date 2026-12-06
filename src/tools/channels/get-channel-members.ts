@@ -4,11 +4,12 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { channelRefFields, resolveChannel } from '../resolve.js';
 import { idSchema, paginationSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.strictObject({
-    channel_id: idSchema.describe('Channel ID'),
+    ...channelRefFields,
     page: paginationSchema.page.default(0).describe('Zero-based page number. Defaults to 0.'),
     per_page: paginationSchema.per_page
         .default(60)
@@ -52,7 +53,8 @@ export class GetChannelMembersTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'get_channel_members',
-            description: 'List members of a Mattermost channel.',
+            description:
+                'List members of a Mattermost channel. Identify the channel by channel_id, or by channel_name (URL name / slug) together with team_id or team_name.',
             inputSchema,
             outputSchema: GetChannelMembersOutputSchema,
             handler: getChannelMembers,
@@ -62,8 +64,9 @@ export class GetChannelMembersTool extends Tool<
 
 async function getChannelMembers(
     client: MattermostClient,
-    { channel_id, page, per_page }: GetChannelMembersInput,
+    { page, per_page, ...channelRef }: GetChannelMembersInput,
 ): Promise<StructuredToolResult<GetChannelMembersOutput>> {
+    const { channel_id } = await resolveChannel(client, channelRef);
     const currentPage = page ?? 0;
     const perPage = per_page ?? 60;
     const members: ChannelMembership[] = await client.api.getChannelMembers(channel_id, currentPage, perPage);

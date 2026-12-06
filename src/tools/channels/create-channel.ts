@@ -3,11 +3,12 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { resolveTeam, teamRefFields } from '../resolve.js';
 import { idSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.strictObject({
-    team_id: idSchema.describe('Team ID'),
+    ...teamRefFields,
     name: z
         .string()
         .min(1)
@@ -34,7 +35,8 @@ export class CreateChannelTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'create_channel',
-            description: 'Create a public or private Mattermost channel.',
+            description:
+                'Create a public or private Mattermost channel. Identify the team by team_id or team_name (URL name / slug).',
             inputSchema,
             outputSchema: CreateChannelOutputSchema,
             handler: createChannel,
@@ -44,8 +46,9 @@ export class CreateChannelTool extends Tool<
 
 async function createChannel(
     client: MattermostClient,
-    { team_id, name, display_name, type, header, purpose }: CreateChannelInput,
+    { name, display_name, type, header, purpose, ...teamRef }: CreateChannelInput,
 ): Promise<StructuredToolResult<CreateChannelOutput>> {
+    const team_id = await resolveTeam(client, teamRef);
     const channel: ServerChannel = await client.api.createChannel({
         team_id,
         name,

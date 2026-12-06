@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type GetTeamInfoOutput, GetTeamInfoTool } from '../../../../src/tools/teams/get-team-info.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { errorTextOf, withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -54,6 +55,46 @@ describe(
                 } finally {
                     await client.api.deleteTeam(team.id);
                 }
+            });
+
+            it('should identify the team by team_name (URL name)', () =>
+                withNameFixture(async ({ team }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_team_info',
+                        arguments: { team_name: team.name.toUpperCase() },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    expect(toolResult.structuredContent).toMatchObject({ teamId: team.id, name: team.name });
+                }));
+
+            it('should return a validation error for an unknown team_name', async () => {
+                const toolResult = await context.mcpClient.callTool({
+                    name: 'get_team_info',
+                    arguments: { team_name: 'no-such-team-name' },
+                });
+
+                expectToolResultIsError(toolResult).toBe(true);
+                expect(errorTextOf(toolResult)).toContain('VALIDATION_ERROR');
+                expect(errorTextOf(toolResult)).toContain('URL name (slug)');
+            });
+
+            it('should return a validation error when team_id is not a Mattermost ID', async () => {
+                const toolResult = await context.mcpClient.callTool({
+                    name: 'get_team_info',
+                    arguments: { team_id: 'my-team' },
+                });
+
+                expectToolResultIsError(toolResult).toBe(true);
+                expect(errorTextOf(toolResult)).toContain('VALIDATION_ERROR');
+                expect(errorTextOf(toolResult)).toContain('team_name');
+            });
+
+            it('should return a validation error when no team reference is given', async () => {
+                const toolResult = await context.mcpClient.callTool({ name: 'get_team_info', arguments: {} });
+
+                expectToolResultIsError(toolResult).toBe(true);
+                expect(errorTextOf(toolResult)).toContain('VALIDATION_ERROR');
             });
         },
     ),

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
@@ -6,6 +7,8 @@ import {
     AddUserToChannelTool,
 } from '../../../../src/tools/channels/add-user-to-channel.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { newUserProfile } from '../../userProfile.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -18,7 +21,7 @@ describe(
                     url: getMattermostUrl(),
                     auth: { token: getAdminAccessToken() },
                 });
-                const suffix = Date.now().toString(36);
+                const suffix = randomUUID().replaceAll('-', '');
                 const team = await client.api.createTeam({
                     id: '',
                     create_at: 0,
@@ -67,6 +70,37 @@ describe(
                     await client.api.deleteTeam(team.id);
                 }
             });
+
+            it('should add a user identified by username to a channel identified by names', () =>
+                withNameFixture(async ({ team, channel, adminClient }) => {
+                    const username = `addname-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+                    const target = await adminClient.api.createUser(
+                        newUserProfile(username, `${username}@example.com`),
+                        '',
+                        '',
+                    );
+                    try {
+                        await adminClient.api.addToTeam(team.id, target.id);
+                        const before = await adminClient.api.getChannelMembers(channel.id, 0, 100);
+                        expect(before.map(member => member.user_id)).not.toContain(target.id);
+
+                        const toolResult = await context.mcpClient.callTool({
+                            name: 'add_user_to_channel',
+                            arguments: {
+                                channel_name: channel.name,
+                                team_name: team.name,
+                                username: `@${username.toUpperCase()}`,
+                            },
+                        });
+
+                        expectToolResultIsError(toolResult).toBeFalsy();
+                        expect(toolResult.structuredContent).toEqual({ channelId: channel.id, userId: target.id });
+                        const after = await adminClient.api.getChannelMembers(channel.id, 0, 100);
+                        expect(after.map(member => member.user_id)).toContain(target.id);
+                    } finally {
+                        await adminClient.api.updateUserActive(target.id, false);
+                    }
+                }));
         },
     ),
 );

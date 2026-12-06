@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type CreatePostOutput, CreatePostTool } from '../../../../src/tools/posts/create-post.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -15,7 +17,7 @@ describe(
                     url: getMattermostUrl(),
                     auth: { token: getAdminAccessToken() },
                 });
-                const suffix = Date.now().toString(36);
+                const suffix = randomUUID().replaceAll('-', '');
                 const team = await client.api.createTeam({
                     id: '',
                     create_at: 0,
@@ -63,6 +65,21 @@ describe(
                     await client.api.deleteTeam(team.id);
                 }
             });
+
+            it('should identify the channel by channel_name and team_name', () =>
+                withNameFixture(async ({ team, channel, adminClient }) => {
+                    const message = `Integration post by name ${Date.now().toString(36)}`;
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'create_post',
+                        arguments: { channel_name: channel.name, team_name: team.name, message },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const posts = await adminClient.api.getPosts(channel.id, 0, 100);
+                    const post = Object.values(posts.posts).find(item => item.message === message);
+                    expect(post).toBeDefined();
+                    expect(toolResult.structuredContent).toEqual({ postId: post?.id ?? '' });
+                }));
         },
     ),
 );

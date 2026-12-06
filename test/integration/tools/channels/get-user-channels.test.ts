@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type GetUserChannelsOutput, GetUserChannelsTool } from '../../../../src/tools/channels/get-user-channels.js';
 import { getAdminAccessToken, getMattermostUrl, getUserAccessToken } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -72,6 +73,18 @@ describe(
                     }
                 }
             });
+
+            it('should identify the team by team_name', () =>
+                withNameFixture(async ({ team, channel }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_user_channels',
+                        arguments: { team_name: team.name },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const output = toolResult.structuredContent as { channels: { channelId: string }[] };
+                    expect(output.channels.map(c => c.channelId)).toContain(channel.id);
+                }));
         },
     ),
 );

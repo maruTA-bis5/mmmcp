@@ -3,11 +3,12 @@ import { z } from 'zod';
 
 import type { MattermostClient } from '../../mattermost/client.js';
 
+import { channelRefFields, resolveChannel } from '../resolve.js';
 import { idSchema, paginationSchema, type StructuredToolResult, toolStructuredResult } from '../shared.js';
 import { Tool } from '../tool.js';
 
 const inputSchema = z.object({
-    channel_id: idSchema.describe('Channel ID'),
+    ...channelRefFields,
     ...paginationSchema,
     fetch_threads: z
         .boolean()
@@ -40,7 +41,8 @@ export class ReadChannelTool extends Tool<
     constructor(client: MattermostClient) {
         super(client, {
             name: 'read_channel',
-            description: 'Read recent posts in a Mattermost channel.',
+            description:
+                'Read recent posts in a Mattermost channel. Identify the channel by channel_id, or by channel_name (URL name / slug) together with team_id or team_name.',
             inputSchema,
             outputSchema: ReadChannelOutputSchema,
             handler: readChannel,
@@ -50,8 +52,9 @@ export class ReadChannelTool extends Tool<
 
 async function readChannel(
     client: MattermostClient,
-    { channel_id, page, per_page, fetch_threads }: ReadChannelInput,
+    { page, per_page, fetch_threads, ...channelRef }: ReadChannelInput,
 ): Promise<StructuredToolResult<ReadChannelOutput>> {
+    const { channel_id } = await resolveChannel(client, channelRef);
     const withThreads = fetch_threads === true;
     // Thread metadata is only populated by the server when collapsed threads are requested.
     const postList: PostList = await client.api.getPosts(

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type GetTeamMembersOutput, GetTeamMembersTool } from '../../../../src/tools/teams/get-team-members.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
+import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -98,6 +99,19 @@ describe(
                     await client.api.deleteTeam(team.id);
                 }
             });
+
+            it('should identify the team by team_name', () =>
+                withNameFixture(async ({ team, general }) => {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'get_team_members',
+                        arguments: { team_name: team.name },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const output = toolResult.structuredContent as { teamId: string; members: { userId: string }[] };
+                    expect(output.teamId).toBe(team.id);
+                    expect(output.members.map(member => member.userId)).toContain(general.id);
+                }));
         },
     ),
 );

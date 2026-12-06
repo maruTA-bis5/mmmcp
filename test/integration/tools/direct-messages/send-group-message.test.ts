@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Client4 } from '@mattermost/client';
 import { describe, expect, it } from 'vitest';
 import {
@@ -6,6 +7,7 @@ import {
 } from '../../../../src/tools/direct-messages/send-group-message.js';
 import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
 import { newUserProfile } from '../../userProfile.js';
+import { errorTextOf } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
 describe(
@@ -18,7 +20,7 @@ describe(
                 adminApi.setUrl(getMattermostUrl());
                 adminApi.setToken(getAdminAccessToken());
                 const admin = await adminApi.getMe();
-                const suffix = Date.now().toString(36);
+                const suffix = randomUUID().replaceAll('-', '');
                 const username = `group-${suffix}`;
                 const groupUser = await adminApi.createUser(
                     newUserProfile(username, `${username}@example.com`),
@@ -57,6 +59,60 @@ describe(
                     }
                     await adminApi.updateUserActive(groupUser.id, false);
                 }
+            });
+
+            it('should accept usernames together with user_ids', async () => {
+                const adminApi = new Client4();
+                adminApi.setUrl(getMattermostUrl());
+                adminApi.setToken(getAdminAccessToken());
+                const admin = await adminApi.getMe();
+                const general = await context.mattermostClient.api.getMe();
+                const suffix = randomUUID().replaceAll('-', '');
+                const username = `groupname-${suffix}`;
+                const groupUser = await adminApi.createUser(
+                    newUserProfile(username, `${username}@example.com`),
+                    '',
+                    '',
+                );
+                const client = context.mattermostClient;
+                const message = `Integration group message by name ${suffix}`;
+                try {
+                    const toolResult = await context.mcpClient.callTool({
+                        name: 'send_group_message',
+                        arguments: { user_ids: [admin.id], usernames: [`@${username}`], message },
+                    });
+
+                    expectToolResultIsError(toolResult).toBeFalsy();
+                    const channel = await client.api.createGroupChannel([general.id, admin.id, groupUser.id]);
+                    const posts = await client.api.getPosts(channel.id, 0, 100);
+                    const post = Object.values(posts.posts).find(item => item.message === message);
+                    expect(post).toBeDefined();
+                    expect(toolResult.structuredContent).toEqual({ postId: post?.id ?? '' });
+                } finally {
+                    await adminApi.updateUserActive(groupUser.id, false);
+                }
+            });
+
+            it('should fail as a whole when a username is unknown', async () => {
+                const toolResult = await context.mcpClient.callTool({
+                    name: 'send_group_message',
+                    arguments: { usernames: ['general-no-such-user', 'admin'], message: 'x' },
+                });
+
+                expectToolResultIsError(toolResult).toBe(true);
+                expect(errorTextOf(toolResult)).toContain('VALIDATION_ERROR');
+                expect(errorTextOf(toolResult)).toContain('general-no-such-user');
+            });
+
+            it('should require two to seven recipients', async () => {
+                const toolResult = await context.mcpClient.callTool({
+                    name: 'send_group_message',
+                    arguments: { usernames: ['admin'], message: 'x' },
+                });
+
+                expectToolResultIsError(toolResult).toBe(true);
+                expect(errorTextOf(toolResult)).toContain('VALIDATION_ERROR');
+                expect(errorTextOf(toolResult)).toContain('requires 2 to 7 distinct recipients');
             });
         },
     ),
