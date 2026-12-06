@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Client4 } from '@mattermost/client';
 import { describe, expect, it } from 'vitest';
 import {
@@ -19,7 +20,7 @@ describe(
                 adminApi.setUrl(getMattermostUrl());
                 adminApi.setToken(getAdminAccessToken());
                 const admin = await adminApi.getMe();
-                const suffix = Date.now().toString(36);
+                const suffix = randomUUID().replaceAll('-', '');
                 const username = `group-${suffix}`;
                 const groupUser = await adminApi.createUser(
                     newUserProfile(username, `${username}@example.com`),
@@ -66,7 +67,7 @@ describe(
                 adminApi.setToken(getAdminAccessToken());
                 const admin = await adminApi.getMe();
                 const general = await context.mattermostClient.api.getMe();
-                const suffix = Date.now().toString(36);
+                const suffix = randomUUID().replaceAll('-', '');
                 const username = `groupname-${suffix}`;
                 const groupUser = await adminApi.createUser(
                     newUserProfile(username, `${username}@example.com`),

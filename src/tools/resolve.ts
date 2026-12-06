@@ -108,7 +108,7 @@ export async function resolveTeam(
     if (team_name !== undefined) {
         const name = normalizeName(team_name, nameField);
         const team = await lookup(
-            () => client.api.getTeamByName(name),
+            () => client.api.getTeamByName(encodeURIComponent(name)),
             `Team "${name}" was not found. ${nameField} must be the team's URL name (slug), not its display name.`,
         );
         return team.id;
@@ -154,12 +154,23 @@ export async function resolveChannel(
         const hint = `Channel "${name}" was not found. ${channelNameField} must be the channel's URL name (slug), not its display name, and the team must be correct.`;
         if (team_id !== undefined) {
             const teamId = requireId(team_id, teamIdField, teamNameField, 'team', 'URL name (slug)');
-            const channel = await lookup(() => client.api.getChannelByName(teamId, name, true), hint);
+            const channel = await lookup(
+                () => client.api.getChannelByName(teamId, encodeURIComponent(name), true),
+                hint,
+            );
             return { channel_id: channel.id, team_id: channel.team_id };
         }
         if (team_name !== undefined) {
             const teamName = normalizeName(team_name, teamNameField);
-            const channel = await lookup(() => client.api.getChannelByNameAndTeamName(teamName, name, true), hint);
+            const channel = await lookup(
+                () =>
+                    client.api.getChannelByNameAndTeamName(
+                        encodeURIComponent(teamName),
+                        encodeURIComponent(name),
+                        true,
+                    ),
+                hint,
+            );
             return { channel_id: channel.id, team_id: channel.team_id };
         }
         throw new ValidationError(
@@ -180,7 +191,7 @@ export async function resolveUser(
     if (username !== undefined) {
         const name = normalizeUsername(username, nameField);
         const user = await lookup(
-            () => client.api.getUserByUsername(name),
+            () => client.api.getUserByUsername(encodeURIComponent(name)),
             `User "${name}" was not found. ${nameField} must be the login name without "@", not the display name.`,
         );
         return user.id;
@@ -228,23 +239,36 @@ function requireId(value: string, idField: string, nameField: string, kind: stri
 
 function normalizeName(value: string, field: string): string {
     const name = value.trim().toLowerCase();
-    if (name === '') {
-        throw new ValidationError(`${field} must not be empty.`);
-    }
-    return name;
+    return checkName(name, field);
 }
 
 function normalizeUsername(value: string, field: string): string {
     const name = value.trim().toLowerCase().replace(/^@/, '');
+    return checkName(name, field);
+}
+
+function checkName(name: string, field: string): string {
     if (name === '') {
         throw new ValidationError(`${field} must not be empty.`);
+    }
+    if (/^\.+$/.test(name)) {
+        throw new ValidationError(`${field} "${name}" is not a valid name.`);
     }
     return name;
 }
 
-async function lookup<T>(operation: () => Promise<T>, notFoundMessage: string): Promise<T> {
+async function lookup<T extends { id: string }>(operation: () => Promise<T>, notFoundMessage: string): Promise<T> {
     try {
-        return await operation();
+        const result: unknown = await operation();
+        // Guards against dot-segment style inputs that make the URL path collapse into a list endpoint.
+        if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+            throw new ValidationError(notFoundMessage);
+        }
+        const id = (result as { id?: unknown }).id;
+        if (typeof id !== 'string' || id === '') {
+            throw new ValidationError(notFoundMessage);
+        }
+        return result as T;
     } catch (error) {
         if (error instanceof ClientError && error.status_code === 404) {
             throw new ValidationError(notFoundMessage);

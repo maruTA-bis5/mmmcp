@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
@@ -16,7 +17,7 @@ describe(
                     url: getMattermostUrl(),
                     auth: { token: getAdminAccessToken() },
                 });
-                const suffix = Date.now().toString(36);
+                const suffix = randomUUID().replaceAll('-', '');
                 const team = await client.api.createTeam({
                     id: '',
                     create_at: 0,

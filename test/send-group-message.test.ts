@@ -48,6 +48,14 @@ describe('send_group_message recipient validation', () => {
         await expect(run(client, { usernames: ['user0'] })).rejects.toThrow(/2 to 7/);
     });
 
+    it('applies the 2 to 7 limit after de-duplication', async () => {
+        const { client, api } = fakeClient();
+        const names = ['user0', 'user1', 'user2', 'user3', 'user4', 'user5', 'user6'];
+        await run(client, { usernames: [...names, '@user0'] });
+        expect(api.createGroupChannel).toHaveBeenCalledTimes(1);
+        await expect(run(client, { usernames: [...names, 'user7'] })).rejects.toThrow(/2 to 7/);
+    });
+
     it('rejects more than seven distinct recipients', async () => {
         const { client } = fakeClient();
         await expect(run(client, { user_ids: ids.slice(0, 6), usernames: ['user6', 'user7'] })).rejects.toThrow(

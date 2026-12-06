@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Post, PostList } from '@mattermost/types/posts';
 import type { Team } from '@mattermost/types/teams';
 import type { CallToolResult } from '@modelcontextprotocol/client';
@@ -31,7 +32,7 @@ async function createChannelWithPosts(postCount: number): Promise<ChannelFixture
         url: getMattermostUrl(),
         auth: { token: getAdminAccessToken() },
     });
-    const suffix = Date.now().toString(36);
+    const suffix = randomUUID().replaceAll('-', '');
     const team = await adminClient.api.createTeam({
         id: '',
         create_at: 0,

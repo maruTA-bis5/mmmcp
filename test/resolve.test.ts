@@ -238,6 +238,68 @@ describe('resolveChannel', () => {
     });
 });
 
+describe('URL path encoding of names', () => {
+    it('encodes names passed to path-based lookups but keeps messages unencoded', async () => {
+        const { client, api } = fakeClient();
+        await resolveUser(client, { username: 'alice#typo' });
+        expect(api.getUserByUsername).toHaveBeenCalledWith('alice%23typo');
+        await resolveTeam(client, { team_name: 'a/b?c' });
+        expect(api.getTeamByName).toHaveBeenCalledWith('a%2Fb%3Fc');
+        await resolveChannel(client, { channel_name: 'town-square#typo', team_id: TEAM_ID });
+        expect(api.getChannelByName).toHaveBeenCalledWith(TEAM_ID, 'town-square%23typo', true);
+        await resolveChannel(client, { channel_name: 'a/b', team_name: 'x?y' });
+        expect(api.getChannelByNameAndTeamName).toHaveBeenCalledWith('x%3Fy', 'a%2Fb', true);
+    });
+
+    it('shows the unencoded normalized name in not-found hints', async () => {
+        const { client } = fakeClient({
+            getUserByUsername: vi.fn(async () => {
+                throw clientError(404);
+            }),
+        });
+        await expect(resolveUser(client, { username: 'Alice#Typo' })).rejects.toThrow(
+            'User "alice#typo" was not found',
+        );
+    });
+
+    it('does not encode usernames sent in the body of getProfilesByUsernames', async () => {
+        const { client, api } = fakeClient();
+        await resolveUsers(client, { usernames: ['alice'] });
+        expect(api.getProfilesByUsernames).toHaveBeenCalledWith(['alice']);
+    });
+});
+
+describe('dot-segment names and malformed responses', () => {
+    it('rejects names made only of dots without calling the API', async () => {
+        const { client, api } = fakeClient();
+        await expect(resolveUser(client, { username: '..' })).rejects.toThrow(/not a valid name/);
+        await expect(resolveUser(client, { username: '@.' })).rejects.toThrow(/not a valid name/);
+        await expect(resolveTeam(client, { team_name: '..' })).rejects.toThrow(/not a valid name/);
+        await expect(resolveChannel(client, { channel_name: '...', team_id: TEAM_ID })).rejects.toBeInstanceOf(
+            ValidationError,
+        );
+        expect(api.getUserByUsername).not.toHaveBeenCalled();
+        expect(api.getTeamByName).not.toHaveBeenCalled();
+        expect(api.getChannelByName).not.toHaveBeenCalled();
+    });
+
+    it('treats a non-object or id-less response as not found', async () => {
+        const bad = [[], [{ id: USER_ID }], {}, { id: '' }, null];
+        for (const response of bad) {
+            const { client } = fakeClient({
+                getUserByUsername: vi.fn(async () => response),
+                getTeamByName: vi.fn(async () => response),
+                getChannelByName: vi.fn(async () => response),
+            });
+            await expect(resolveUser(client, { username: 'alice' })).rejects.toThrow(/was not found/);
+            await expect(resolveTeam(client, { team_name: 'x' })).rejects.toThrow(/was not found/);
+            await expect(resolveChannel(client, { channel_name: 'c', team_id: TEAM_ID })).rejects.toThrow(
+                /was not found/,
+            );
+        }
+    });
+});
+
 describe('resolveUser', () => {
     it('returns user_id as is and prefers it over username', async () => {
         const { client, api } = fakeClient();
@@ -254,7 +316,7 @@ describe('resolveUser', () => {
     it('strips only one leading @', async () => {
         const { client, api } = fakeClient();
         await resolveUser(client, { username: '@@alice' });
-        expect(api.getUserByUsername).toHaveBeenCalledWith('@alice');
+        expect(api.getUserByUsername).toHaveBeenCalledWith('%40alice');
     });
 
     it('rejects an empty username after normalization', async () => {

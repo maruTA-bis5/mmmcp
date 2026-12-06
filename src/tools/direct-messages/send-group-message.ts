@@ -14,14 +14,14 @@ const MAX_RECIPIENTS = 7;
 const inputSchema = z.strictObject({
     user_ids: z
         .array(idSchema)
-        .max(7)
+        .max(50)
         .optional()
         .describe(
             'Recipient user IDs. Combined with usernames; at least two distinct recipients (2 to 7) are required in total. The authenticated user is included automatically.',
         ),
     usernames: z
         .array(z.string().min(1))
-        .max(7)
+        .max(50)
         .optional()
         .describe(
             'Recipient usernames (login names, with or without a leading "@"), not display names. Combined with user_ids; duplicates are ignored.',
