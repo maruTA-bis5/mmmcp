@@ -4,7 +4,7 @@
     "description": "A Model Context Protocol local server for Mattermost.",
     "type": "module",
     "bin": {
-        "mmmcp": "./dist/index.js"
+        "mmmcp": "dist/index.js"
     },
     "files": [
         "dist"
