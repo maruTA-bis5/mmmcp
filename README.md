@@ -176,7 +176,7 @@ Install dependencies:
 npm ci
 ```
 
-Start the server in watch mode:
+Start the server in watch mode (inherits shell environment variables):
 
 ```sh
 MATTERMOST_URL=https://mattermost.example.com MATTERMOST_USERNAME=your-user MATTERMOST_PASSWORD=your-password npm run dev -- --readonly
@@ -189,6 +189,12 @@ $env:MATTERMOST_URL = "https://mattermost.example.com"
 $env:MATTERMOST_USERNAME = "your-user"
 $env:MATTERMOST_PASSWORD = "your-password"
 npm run dev -- --readonly
+```
+
+Launch the server with MCP Inspector (`mcp-inspector` does not inherit arbitrary shell environment variables; pass them using `-e`):
+
+```sh
+npm run inspect -- -e MATTERMOST_URL=https://mattermost.example.com -e MATTERMOST_TOKEN=your-token
 ```
 
 Build distributable JavaScript:
