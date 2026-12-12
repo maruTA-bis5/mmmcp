@@ -12,7 +12,7 @@ Grant the token only the permissions it needs. To prevent write operations, star
 
 ## Installation
 
-Install globally with npm:
+You can run the server directly with `npx` without installing it first, or install it globally with npm:
 
 ```sh
 npm install --global @maruta-bis5/mmmcp
@@ -42,7 +42,7 @@ Because this is a stdio server, standard output is reserved for the MCP protocol
 
 ## Use with an MCP Client
 
-The following examples show both supported authentication methods for a global installation. Store credentials using the MCP client's secure environment-variable mechanism.
+The following examples run the server with `npx` for both supported authentication methods. Store credentials using the MCP client's secure environment-variable mechanism.
 
 Using a Personal Access Token:
 
@@ -50,8 +50,10 @@ Using a Personal Access Token:
 {
   "mcpServers": {
     "mattermost": {
-      "command": "mmmcp",
+      "command": "npx",
       "args": [
+        "-y",
+        "@maruta-bis5/mmmcp@latest",
         "--url",
         "https://mattermost.example.com",
         "--readonly"
@@ -70,9 +72,10 @@ Using a username and password:
 {
   "mcpServers": {
     "mattermost": {
-      "command": "node",
+      "command": "npx",
       "args": [
-        "C:\\absolute\\path\\to\\mmmcp\\dist\\index.js",
+        "-y",
+        "@maruta-bis5/mmmcp@latest",
         "--url",
         "https://mattermost.example.com"
       ],
@@ -84,6 +87,8 @@ Using a username and password:
   }
 }
 ```
+
+If you installed `@maruta-bis5/mmmcp` globally, you can use `"command": "mmmcp"` and omit `"-y"` and `"@maruta-bis5/mmmcp@latest"` from `"args"`. If you built from source, use `"command": "node"` with the path to `dist/index.js` as the first argument.
 
 Remove `--readonly` to permit write operations.
 
