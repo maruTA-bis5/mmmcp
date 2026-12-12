@@ -1,8 +1,4 @@
-import { config as dotenvConfig } from 'dotenv';
-
 import type { MattermostAuth } from './mattermost/types.js';
-
-dotenvConfig();
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
