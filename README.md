@@ -88,7 +88,7 @@ Using a username and password:
 }
 ```
 
-If you installed `@maruta-bis5/mmmcp` globally, you can use `"command": "mmmcp"` and omit `"-y"` and `"@maruta-bis5/mmmcp@latest"` from `"args"`. If you built from source, use `"command": "node"` with the path to `dist/index.js` as the first argument.
+If you installed `@maruta-bis5/mmmcp` globally, you can use `"command": "mmmcp"` and omit `"-y"` and `"@maruta-bis5/mmmcp@latest"` from `"args"`. If you built from source, use `"command": "node"` and replace `"-y"` and `"@maruta-bis5/mmmcp@latest"` in `"args"` with the path to `dist/index.js`.
 
 Remove `--readonly` to permit write operations.
 
