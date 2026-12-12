@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: 'Version bump type (select "custom" to specify an explicit semver version)'
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: 'Explicit semver version (e.g. 0.1.0, 1.0.0, 1.0.0-rc.1); required only when release_type is "custom"'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+    steps:
+      - name: Ensure workflow runs on master
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Releases must be triggered from the master branch (got ${GITHUB_REF})."
+          exit 1
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Resolve and validate target version
+        id: resolve
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+        run: |
+          set -euo pipefail
+
+          CURRENT_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+
+          if [ "$RELEASE_TYPE" = "custom" ]; then
+            if [ -z "$CUSTOM_VERSION" ]; then
+              echo "::error::custom_version is required when release_type is 'custom'."
+              exit 1
+            fi
+            if ! [[ "$CUSTOM_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$ ]]; then
+              echo "::error::custom_version '${CUSTOM_VERSION}' is not a valid semver string (expected e.g. 0.1.0, 1.0.0, or 1.0.0-rc.1)."
+              exit 1
+            fi
+            if [ "$CUSTOM_VERSION" = "$CURRENT_VERSION" ]; then
+              echo "::error::custom_version '${CUSTOM_VERSION}' matches the current package.json version."
+              exit 1
+            fi
+            TARGET_VERSION="$CUSTOM_VERSION"
+          else
+            if [ -n "$CUSTOM_VERSION" ]; then
+              echo "::error::custom_version must be empty when release_type is '${RELEASE_TYPE}' (select 'custom' to use an explicit version)."
+              exit 1
+            fi
+            npm version "$RELEASE_TYPE" --no-git-tag-version > /dev/null
+            TARGET_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+          fi
+
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v${TARGET_VERSION}")" ]; then
+            echo "::error::Tag v${TARGET_VERSION} already exists on origin."
+            exit 1
+          fi
+
+          if [[ "$TARGET_VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          echo "Resolved release version: ${CURRENT_VERSION} -> ${TARGET_VERSION} (prerelease=${IS_PRERELEASE})"
+          echo "version=${TARGET_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  integration:
+    needs: validate
+    uses: ./.github/workflows/integration.yml
+
+  release:
+    name: Publish v${{ needs.validate.outputs.version }}
+    needs: [validate, ci, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+
+      - name: Bump version and verify build
+        env:
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          npm version "$TARGET_VERSION" --no-git-tag-version
+          npx biome format --write package.json
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Commit version bump and verify push access
+        env:
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add package.json package-lock.json
+          git commit -m "chore: release v${TARGET_VERSION}"
+          git tag -a "v${TARGET_VERSION}" -m "v${TARGET_VERSION}"
+
+          git push --dry-run --atomic origin HEAD:refs/heads/master "refs/tags/v${TARGET_VERSION}"
+
+      - name: Publish to npm
+        env:
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            npm publish --provenance --access public --tag next
+          else
+            npm publish --provenance --access public
+          fi
+
+      - name: Push release commit and tag
+        env:
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          git push --atomic origin HEAD:refs/heads/master "refs/tags/v${TARGET_VERSION}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            gh release create "v${TARGET_VERSION}" \
+              --verify-tag \
+              --title "v${TARGET_VERSION}" \
+              --generate-notes \
+              --prerelease
+          else
+            gh release create "v${TARGET_VERSION}" \
+              --verify-tag \
+              --title "v${TARGET_VERSION}" \
+              --generate-notes
+          fi

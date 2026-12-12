@@ -4,6 +4,7 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -16,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mattermost-version: 
+        mattermost-version:
           - '12.1.0' # latest
           - '11.7.15' # current ESR
           - '10.11.26' # previous ESR
