@@ -197,6 +197,8 @@ Launch the server with MCP Inspector (`mcp-inspector` does not inherit arbitrary
 npm run inspect -- -e MATTERMOST_URL=https://mattermost.example.com -e MATTERMOST_TOKEN=your-token
 ```
 
+To avoid recording real credentials in shell history or process arguments, run `npm run inspect` without `-e MATTERMOST_TOKEN=...` and set `MATTERMOST_TOKEN` in the MCP Inspector Web UI's Environment Variables panel (or in a `--config` file).
+
 Build distributable JavaScript:
 
 ```sh
