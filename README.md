@@ -4,7 +4,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for Ma
 
 ## Requirements
 
-- Node.js 20 or later
+- Node.js 24.15.0 or later
 - A Mattermost server
 - Mattermost credentials: a Personal Access Token, or a username and password
 
