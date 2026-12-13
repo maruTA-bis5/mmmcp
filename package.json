@@ -41,7 +41,7 @@
     },
     "homepage": "https://github.com/maruTA-bis5/mmmcp#readme",
     "engines": {
-        "node": ">=20"
+        "node": ">=24.15.0"
     },
     "dependencies": {
         "@mattermost/client": "^11.9.0",
