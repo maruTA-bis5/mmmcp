@@ -19,7 +19,7 @@ on:
         type: string
         default: ''
       publish_only:
-        description: 'Retry npm publish and GitHub Release from an existing <custom_version> tag (requires release_type "custom")'
+        description: 'Retry staged npm publish and draft GitHub Release from an existing <custom_version> tag (requires release_type "custom")'
         required: false
         type: boolean
         default: false
@@ -185,7 +185,7 @@ jobs:
 
           git push --atomic origin HEAD:refs/heads/master "refs/tags/${TARGET_VERSION}"
 
-      - name: Publish to npm
+      - name: Stage package for npm publish
         env:
           TARGET_VERSION: ${{ needs.validate.outputs.version }}
           IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
@@ -196,18 +196,18 @@ jobs:
           if [ "$PUBLISH_ONLY" = "true" ]; then
             PUBLISHED_VERSION=$(npm view "@maruta-bis5/mmmcp@${TARGET_VERSION}" version 2>/dev/null || true)
             if [ "$PUBLISHED_VERSION" = "$TARGET_VERSION" ]; then
-              echo "Package @maruta-bis5/mmmcp@${TARGET_VERSION} is already published on npm; skipping npm publish."
+              echo "Package @maruta-bis5/mmmcp@${TARGET_VERSION} is already published on npm; skipping npm stage publish."
               exit 0
             fi
           fi
 
           if [ "$IS_PRERELEASE" = "true" ]; then
-            npm publish --provenance --access public --tag next
+            npm stage publish --provenance --access public --tag next
           else
-            npm publish --provenance --access public
+            npm stage publish --provenance --access public
           fi
 
-      - name: Create GitHub Release
+      - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_VERSION: ${{ needs.validate.outputs.version }}
@@ -229,10 +229,12 @@ jobs:
               --verify-tag \
               --title "${TARGET_VERSION}" \
               --generate-notes \
-              --prerelease
+              --prerelease \
+              --draft
           else
             gh release create "${TARGET_VERSION}" \
               --verify-tag \
               --title "${TARGET_VERSION}" \
-              --generate-notes
+              --generate-notes \
+              --draft
           fi
