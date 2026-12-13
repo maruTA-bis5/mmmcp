@@ -1,0 +1,238 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: 'Version bump type (select "custom" to specify an explicit semver version)'
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: 'Explicit semver version (e.g. 0.1.0, 1.0.0, 1.0.0-rc.1); required only when release_type is "custom"'
+        required: false
+        type: string
+        default: ''
+      publish_only:
+        description: 'Retry npm publish and GitHub Release from an existing <custom_version> tag (requires release_type "custom")'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      publish_only: ${{ inputs.publish_only }}
+    steps:
+      - name: Ensure workflow runs on master
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Releases must be triggered from the master branch (got ${GITHUB_REF})."
+          exit 1
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Resolve and validate target version
+        id: resolve
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          PUBLISH_ONLY: ${{ inputs.publish_only }}
+        run: |
+          set -euo pipefail
+
+          CURRENT_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+
+          if [ "$PUBLISH_ONLY" = "true" ] && [ "$RELEASE_TYPE" != "custom" ]; then
+            echo "::error::publish_only requires release_type to be 'custom' with an explicit custom_version."
+            exit 1
+          fi
+
+          if [ "$RELEASE_TYPE" = "custom" ]; then
+            if [ -z "$CUSTOM_VERSION" ]; then
+              echo "::error::custom_version is required when release_type is 'custom'."
+              exit 1
+            fi
+            if ! [[ "$CUSTOM_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$ ]]; then
+              echo "::error::custom_version '${CUSTOM_VERSION}' is not a valid semver string (expected e.g. 0.1.0, 1.0.0, or 1.0.0-rc.1)."
+              exit 1
+            fi
+            if [ "$PUBLISH_ONLY" != "true" ] && [ "$CUSTOM_VERSION" = "$CURRENT_VERSION" ]; then
+              echo "::error::custom_version '${CUSTOM_VERSION}' matches the current package.json version."
+              exit 1
+            fi
+            TARGET_VERSION="$CUSTOM_VERSION"
+          else
+            if [ -n "$CUSTOM_VERSION" ]; then
+              echo "::error::custom_version must be empty when release_type is '${RELEASE_TYPE}' (select 'custom' to use an explicit version)."
+              exit 1
+            fi
+            npm version "$RELEASE_TYPE" --no-git-tag-version > /dev/null
+            TARGET_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+          fi
+
+          EXISTING_TAG=$(git ls-remote --tags origin "refs/tags/${TARGET_VERSION}")
+          if [ "$PUBLISH_ONLY" = "true" ]; then
+            if [ -z "$EXISTING_TAG" ]; then
+              echo "::error::Tag ${TARGET_VERSION} does not exist on origin for publish_only retry."
+              exit 1
+            fi
+          elif [ -n "$EXISTING_TAG" ]; then
+            echo "::error::Tag ${TARGET_VERSION} already exists on origin."
+            exit 1
+          fi
+
+          if [[ "$TARGET_VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          echo "Resolved release version: ${CURRENT_VERSION} -> ${TARGET_VERSION} (prerelease=${IS_PRERELEASE}, publish_only=${PUBLISH_ONLY})"
+          echo "version=${TARGET_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.validate.outputs.publish_only == 'true' && format('refs/tags/{0}', needs.validate.outputs.version) || '' }}
+
+  integration:
+    needs: validate
+    uses: ./.github/workflows/integration.yml
+    with:
+      ref: ${{ needs.validate.outputs.publish_only == 'true' && format('refs/tags/{0}', needs.validate.outputs.version) || '' }}
+
+  release:
+    name: Publish ${{ needs.validate.outputs.version }}
+    needs: [validate, ci, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.publish_only == 'true' && format('refs/tags/{0}', needs.validate.outputs.version) || '' }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+
+      - name: Bump version and verify build
+        env:
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+          PUBLISH_ONLY: ${{ needs.validate.outputs.publish_only }}
+        run: |
+          set -euo pipefail
+
+          if [ "$PUBLISH_ONLY" = "true" ]; then
+            TAG_VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+            if [ "$TAG_VERSION" != "$TARGET_VERSION" ]; then
+              echo "::error::Checked out tag ${TARGET_VERSION} has package.json version '${TAG_VERSION}'."
+              exit 1
+            fi
+          else
+            npm version "$TARGET_VERSION" --no-git-tag-version
+            npx biome format --write package.json
+          fi
+
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Commit and push release commit and tag
+        if: needs.validate.outputs.publish_only != 'true'
+        env:
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add package.json package-lock.json
+          git commit -m "chore: release ${TARGET_VERSION}"
+          git tag -a "${TARGET_VERSION}" -m "${TARGET_VERSION}"
+
+          git push --atomic origin HEAD:refs/heads/master "refs/tags/${TARGET_VERSION}"
+
+      - name: Publish to npm
+        env:
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
+          PUBLISH_ONLY: ${{ needs.validate.outputs.publish_only }}
+        run: |
+          set -euo pipefail
+
+          if [ "$PUBLISH_ONLY" = "true" ]; then
+            PUBLISHED_VERSION=$(npm view "@maruta-bis5/mmmcp@${TARGET_VERSION}" version 2>/dev/null || true)
+            if [ "$PUBLISHED_VERSION" = "$TARGET_VERSION" ]; then
+              echo "Package @maruta-bis5/mmmcp@${TARGET_VERSION} is already published on npm; skipping npm publish."
+              exit 0
+            fi
+          fi
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            npm publish --provenance --access public --tag next
+          else
+            npm publish --provenance --access public
+          fi
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ needs.validate.outputs.version }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
+          PUBLISH_ONLY: ${{ needs.validate.outputs.publish_only }}
+        run: |
+          set -euo pipefail
+
+          if [ "$PUBLISH_ONLY" = "true" ]; then
+            EXISTING_RELEASE=$(gh release view "${TARGET_VERSION}" --json tagName --jq .tagName 2>/dev/null || true)
+            if [ "$EXISTING_RELEASE" = "$TARGET_VERSION" ]; then
+              echo "GitHub Release ${TARGET_VERSION} already exists; skipping creation."
+              exit 0
+            fi
+          fi
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            gh release create "${TARGET_VERSION}" \
+              --verify-tag \
+              --title "${TARGET_VERSION}" \
+              --generate-notes \
+              --prerelease
+          else
+            gh release create "${TARGET_VERSION}" \
+              --verify-tag \
+              --title "${TARGET_VERSION}" \
+              --generate-notes
+          fi
