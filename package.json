@@ -1,6 +1,6 @@
 {
     "name": "@maruta-bis5/mmmcp",
-    "version": "1.0.0-rc2",
+    "version": "1.0.0",
     "description": "A Model Context Protocol local server for Mattermost.",
     "type": "module",
     "bin": {
