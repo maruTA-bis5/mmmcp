@@ -11,15 +11,12 @@ import {
     type TokenMattermostClientOptions,
 } from './types.js';
 
-const MAX_REVOCATION_BATCH_SIZE = 5;
-const MAX_PENDING_REVOCATION_TOKENS = 64;
-
 interface PasswordSessionConfig {
     username: string;
     password: string;
     sessionIdleTimeoutSeconds: number;
     logoutTimeoutMs: number;
-    pendingRevocationToken?: string | undefined;
+    initialToken?: string | undefined;
     serverVersion: string;
     client: Client4;
 }
@@ -32,7 +29,6 @@ export class MattermostClient {
     private readonly credentials: { username: string; password: string } | undefined;
     private readonly sessionIdleTimeoutMs: number;
     private readonly logoutTimeoutMs: number;
-    private readonly pendingRevocationTokens = new Set<string>();
     private readonly sessionEpochStorage = new AsyncLocalStorage<number>();
     private token: string;
     private userAgent: string | undefined;
@@ -44,7 +40,6 @@ export class MattermostClient {
     private idleLogoutTimer: ReturnType<typeof setTimeout> | undefined;
     private loginPromise: Promise<void> | undefined;
     private logoutPromise: Promise<void> | undefined;
-    private logoutDrainingAll = false;
 
     constructor(options: TokenMattermostClientOptions);
     constructor(url: string, token: string);
@@ -77,12 +72,14 @@ export class MattermostClient {
         client.setUrl(cleanUrl);
         if (passwordSession === undefined) {
             client.setToken(token);
+        } else if (passwordSession.initialToken) {
+            client.setToken(passwordSession.initialToken);
         } else {
             client.setToken('');
         }
 
         this.client = client;
-        this.token = passwordSession === undefined ? token : '';
+        this.token = passwordSession === undefined ? token : (passwordSession.initialToken ?? '');
         this.shouldLogout = shouldLogout;
         this.credentials =
             passwordSession === undefined
@@ -91,11 +88,15 @@ export class MattermostClient {
         this.sessionIdleTimeoutMs =
             passwordSession === undefined ? 0 : passwordSession.sessionIdleTimeoutSeconds * 1000;
         this.logoutTimeoutMs = passwordSession?.logoutTimeoutMs ?? DEFAULT_LOGOUT_TIMEOUT_MS;
-        if (passwordSession?.pendingRevocationToken) {
-            this.enqueueRevocationToken(passwordSession.pendingRevocationToken);
-        }
         this.serverVersion = passwordSession?.serverVersion ?? serverVersion ?? client.serverVersion;
         this.api = this.credentials === undefined ? client : this.createApiProxy(client);
+        if (passwordSession?.initialToken) {
+            this.hasActiveSession = true;
+            this.sessionGeneration = 1;
+            if (this.sessionIdleTimeoutMs > 0) {
+                this.scheduleIdleLogout();
+            }
+        }
     }
 
     public static async create(options: MattermostClientOptions): Promise<MattermostClient> {
@@ -151,16 +152,17 @@ export class MattermostClient {
         }
 
         const serverVersion = client.serverVersion;
-        let pendingRevocationToken: string | undefined;
+        let initialToken: string | undefined;
         try {
             await sendLogoutRequest(client, startupToken, logoutTimeoutMs);
+            client.setToken('');
         } catch (error: unknown) {
-            if (!isUnauthorizedError(error)) {
-                pendingRevocationToken = startupToken;
+            if (isUnauthorizedError(error)) {
+                client.setToken('');
+            } else {
+                initialToken = startupToken;
                 console.error('Failed to log out from Mattermost after startup credential check.', error);
             }
-        } finally {
-            client.setToken('');
         }
 
         // Call implementation signature via internal helper cast since public overloads hide passwordSession.
@@ -177,7 +179,7 @@ export class MattermostClient {
             password: options.auth.password,
             sessionIdleTimeoutSeconds: timeoutSeconds,
             logoutTimeoutMs,
-            pendingRevocationToken,
+            initialToken,
             serverVersion,
             client,
         });
@@ -202,7 +204,7 @@ export class MattermostClient {
             return await this.sessionEpochStorage.run(startLogoutEpoch, operation);
         } finally {
             this.activeOperations -= 1;
-            if (sessionAcquired || this.hasActiveSession) {
+            if (this.explicitLogoutEpoch === startLogoutEpoch && (sessionAcquired || this.hasActiveSession)) {
                 await this.releaseSessionIfIdle();
             }
         }
@@ -212,7 +214,7 @@ export class MattermostClient {
         this.clearIdleLogoutTimer();
         if (this.credentials === undefined) {
             if (this.shouldLogout) {
-                await this.performLogout(true);
+                await this.performLogout();
             }
             return;
         }
@@ -222,7 +224,7 @@ export class MattermostClient {
             await this.loginPromise.catch(() => undefined);
         }
 
-        await this.performLogout(true);
+        await this.performLogout();
     }
 
     public getServerVersion(): string {
@@ -325,7 +327,7 @@ export class MattermostClient {
             return await operation();
         } finally {
             this.activeOperations -= 1;
-            if (refreshed || this.hasActiveSession) {
+            if (this.explicitLogoutEpoch === requestLogoutEpoch && (refreshed || this.hasActiveSession)) {
                 await this.releaseSessionIfIdle();
             }
         }
@@ -336,7 +338,7 @@ export class MattermostClient {
             return;
         }
         if (this.sessionIdleTimeoutMs === 0) {
-            await this.performLogout(false).catch((error: unknown) => {
+            await this.performLogout().catch((error: unknown) => {
                 console.error('Failed to log out from Mattermost.', error);
             });
         } else {
@@ -368,19 +370,6 @@ export class MattermostClient {
                 continue;
             }
 
-            if (this.pendingRevocationTokens.size >= MAX_PENDING_REVOCATION_TOKENS) {
-                await this.performLogout(false).catch(() => undefined);
-                if (expectedLogoutEpoch !== undefined && this.explicitLogoutEpoch !== expectedLogoutEpoch) {
-                    throw new Error('Mattermost session was closed.');
-                }
-                if (this.pendingRevocationTokens.size >= MAX_PENDING_REVOCATION_TOKENS) {
-                    throw new Error(
-                        'Cannot create a new Mattermost session while too many previous sessions are pending logout.',
-                    );
-                }
-                continue;
-            }
-
             await this.runDeduplicatedLogin();
             return;
         }
@@ -408,19 +397,6 @@ export class MattermostClient {
             if (this.loginPromise !== undefined) {
                 await this.loginPromise;
                 return this.explicitLogoutEpoch === requestLogoutEpoch && this.hasActiveSession;
-            }
-
-            if (this.pendingRevocationTokens.size >= MAX_PENDING_REVOCATION_TOKENS) {
-                await this.performLogout(false).catch(() => undefined);
-                if (this.explicitLogoutEpoch !== requestLogoutEpoch) {
-                    return false;
-                }
-                if (this.pendingRevocationTokens.size >= MAX_PENDING_REVOCATION_TOKENS) {
-                    throw new Error(
-                        'Cannot create a new Mattermost session while too many previous sessions are pending logout.',
-                    );
-                }
-                continue;
             }
 
             this.hasActiveSession = false;
@@ -464,135 +440,78 @@ export class MattermostClient {
         this.sessionGeneration += 1;
     }
 
-    private async performLogout(drainAll = false): Promise<void> {
-        while (this.logoutPromise !== undefined) {
-            if (!drainAll || this.logoutDrainingAll) {
-                return this.logoutPromise;
-            }
-            const existing = this.logoutPromise;
-            await existing.catch(() => undefined);
-            if (this.pendingRevocationTokens.size === 0 && !this.token && !this.client.getToken()) {
-                return;
-            }
+    private async performLogout(): Promise<void> {
+        if (this.logoutPromise !== undefined) {
+            return this.logoutPromise;
         }
 
         const run = async (): Promise<void> => {
             const activeToken = this.token || this.client.getToken();
-            if (activeToken) {
-                this.enqueueRevocationToken(activeToken);
-            }
-            this.hasActiveSession = false;
-            this.token = '';
-            this.client.setToken('');
-
-            if (this.pendingRevocationTokens.size === 0) {
+            if (!activeToken) {
+                this.hasActiveSession = false;
+                this.token = '';
+                this.client.setToken('');
                 return;
             }
 
-            const deadline = Date.now() + this.logoutTimeoutMs;
-            let firstError: unknown;
-            let hasError = false;
-            let prioritizeActiveToken = Boolean(activeToken);
-
-            while (this.pendingRevocationTokens.size > 0) {
-                const firstToken =
-                    prioritizeActiveToken && activeToken && this.pendingRevocationTokens.has(activeToken)
-                        ? activeToken
-                        : undefined;
-                prioritizeActiveToken = false;
-
-                const tokensToRevoke: string[] = [];
-                if (firstToken !== undefined) {
-                    tokensToRevoke.push(firstToken);
+            // Intentionally retain the single active session on non-401 logout failure
+            // to minimize active server-side sessions (at most 1 per client) rather than
+            // abandoning unrevoked tokens and opening additional sessions. If the server
+            // actually revoked the session behind a timed-out request, the next API call
+            // receives 401 and transparently recovers via the single-retry 401 re-login path.
+            try {
+                await sendLogoutRequest(this.client, activeToken, this.logoutTimeoutMs, this.userAgent);
+            } catch (error: unknown) {
+                if (isUnauthorizedError(error)) {
+                    this.hasActiveSession = false;
+                    this.token = '';
+                    this.client.setToken('');
+                    return;
                 }
-                for (const token of this.pendingRevocationTokens) {
-                    if (tokensToRevoke.length >= MAX_REVOCATION_BATCH_SIZE) {
-                        break;
-                    }
-                    if (token !== firstToken) {
-                        tokensToRevoke.push(token);
-                    }
+                if (this.credentials !== undefined) {
+                    this.hasActiveSession = true;
+                    this.token = activeToken;
+                    this.client.setToken(activeToken);
                 }
-
-                const remainingMs = Math.max(1, deadline - Date.now());
-                let revokedInBatch = 0;
-                const results = await Promise.allSettled(
-                    tokensToRevoke.map(async token => {
-                        try {
-                            await sendLogoutRequest(this.client, token, remainingMs, this.userAgent);
-                            this.pendingRevocationTokens.delete(token);
-                            revokedInBatch += 1;
-                        } catch (error: unknown) {
-                            if (isUnauthorizedError(error)) {
-                                this.pendingRevocationTokens.delete(token);
-                                revokedInBatch += 1;
-                                return;
-                            }
-                            if (this.pendingRevocationTokens.has(token)) {
-                                this.pendingRevocationTokens.delete(token);
-                                this.pendingRevocationTokens.add(token);
-                            }
-                            throw error;
-                        }
-                    }),
-                );
-
-                for (const result of results) {
-                    if (result.status === 'rejected' && !hasError) {
-                        hasError = true;
-                        firstError = result.reason;
-                    }
-                }
-
-                if (
-                    !drainAll ||
-                    this.pendingRevocationTokens.size === 0 ||
-                    revokedInBatch === 0 ||
-                    Date.now() >= deadline
-                ) {
-                    break;
-                }
+                throw error;
             }
 
-            if (hasError && (!drainAll || this.pendingRevocationTokens.size > 0)) {
-                throw firstError;
-            }
-            if (drainAll && this.pendingRevocationTokens.size > 0) {
-                throw new Error('Mattermost logout timed out.');
-            }
+            this.hasActiveSession = false;
+            this.token = '';
+            this.client.setToken('');
         };
 
         const task = run();
         this.logoutPromise = task;
-        this.logoutDrainingAll = drainAll;
         try {
             await task;
         } finally {
             if (this.logoutPromise === task) {
                 this.logoutPromise = undefined;
-                this.logoutDrainingAll = false;
             }
         }
-    }
-
-    private enqueueRevocationToken(token: string): void {
-        // Never evict unrevoked tokens; backpressure blocks creating new sessions instead.
-        this.pendingRevocationTokens.delete(token);
-        this.pendingRevocationTokens.add(token);
     }
 
     private scheduleIdleLogout(): void {
         this.clearIdleLogoutTimer();
-        if (!this.hasActiveSession && this.token === '' && this.pendingRevocationTokens.size === 0) {
+        if (this.sessionIdleTimeoutMs <= 0 || (!this.hasActiveSession && this.token === '')) {
             return;
         }
+        const scheduledLogoutEpoch = this.explicitLogoutEpoch;
         const timer = setTimeout(() => {
             this.idleLogoutTimer = undefined;
-            if (this.activeOperations !== 0) {
+            if (this.activeOperations !== 0 || this.explicitLogoutEpoch !== scheduledLogoutEpoch) {
                 return;
             }
-            void this.performLogout(false).catch((error: unknown) => {
+            void this.performLogout().catch((error: unknown) => {
                 console.error('Failed to log out from Mattermost after idle timeout.', error);
+                if (
+                    this.activeOperations === 0 &&
+                    this.hasActiveSession &&
+                    this.explicitLogoutEpoch === scheduledLogoutEpoch
+                ) {
+                    this.scheduleIdleLogout();
+                }
             });
         }, this.sessionIdleTimeoutMs);
         timer.unref?.();
