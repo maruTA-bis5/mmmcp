@@ -1,0 +1,744 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { MattermostClient } from '../src/mattermost/client.js';
+import { GetServerInfoTool } from '../src/tools/server/get-server-info.js';
+import type { ToolResult, ToolServer } from '../src/tools/shared.js';
+import { registerTool } from '../src/tools/tool.js';
+import { WhoamiTool } from '../src/tools/users/whoami.js';
+
+const BASE_URL = 'https://mattermost.example';
+const USERNAME = 'alice';
+const PASSWORD = 'secret';
+
+interface MockFetchState {
+    loginCount: number;
+    logoutCount: number;
+    nextTokenId: number;
+    activeTokens: Set<string>;
+    revokedTokens: Set<string>;
+    serverVersion: string;
+}
+
+function createMockFetchState(serverVersion = '11.9.0.11.9.0.abc.false'): MockFetchState {
+    return {
+        loginCount: 0,
+        logoutCount: 0,
+        nextTokenId: 0,
+        activeTokens: new Set<string>(),
+        revokedTokens: new Set<string>(),
+        serverVersion,
+    };
+}
+
+function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
+    const headers = new Headers(init.headers);
+    if (!headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+    }
+    return new Response(JSON.stringify(body), { ...init, headers });
+}
+
+function extractBearerToken(init?: RequestInit): string {
+    const headers = new Headers(init?.headers);
+    const auth = headers.get('Authorization') ?? '';
+    return auth.replace(/^bearer\s+/i, '');
+}
+
+function installMattermostFetch(
+    state: MockFetchState,
+    options?: {
+        onLogin?: (loginNumber: number) => Promise<Response> | Response;
+        onLogout?: (logoutNumber: number, token: string) => Promise<Response> | Response;
+        onRequest?: (
+            pathname: string,
+            token: string,
+            init?: RequestInit,
+        ) => Promise<Response | undefined> | Response | undefined;
+    },
+): ReturnType<typeof vi.fn<typeof fetch>> {
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const token = extractBearerToken(init);
+
+        if (url.pathname === '/api/v4/users/login') {
+            state.loginCount += 1;
+            if (options?.onLogin) {
+                return options.onLogin(state.loginCount);
+            }
+            const newToken = `token-${++state.nextTokenId}`;
+            state.activeTokens.add(newToken);
+            return jsonResponse(
+                { id: 'user-1', username: USERNAME },
+                {
+                    status: 200,
+                    headers: {
+                        Token: newToken,
+                        'X-Version-Id': state.serverVersion,
+                    },
+                },
+            );
+        }
+
+        if (url.pathname === '/api/v4/users/logout') {
+            state.logoutCount += 1;
+            if (options?.onLogout) {
+                return options.onLogout(state.logoutCount, token);
+            }
+            if (!state.activeTokens.has(token)) {
+                return jsonResponse(
+                    {
+                        id: 'api.context.session_expired.app_error',
+                        message: 'Invalid or expired session',
+                        status_code: 401,
+                    },
+                    { status: 401 },
+                );
+            }
+            state.activeTokens.delete(token);
+            state.revokedTokens.add(token);
+            return jsonResponse({ status: 'OK' }, { status: 200 });
+        }
+
+        const custom = await options?.onRequest?.(url.pathname, token, init);
+        if (custom !== undefined) {
+            return custom;
+        }
+
+        if (!state.activeTokens.has(token)) {
+            return jsonResponse(
+                {
+                    id: 'api.context.session_expired.app_error',
+                    message: 'Invalid or expired session',
+                    status_code: 401,
+                },
+                { status: 401 },
+            );
+        }
+
+        if (url.pathname === '/api/v4/users/me') {
+            return jsonResponse({ id: 'user-1', username: USERNAME }, { status: 200 });
+        }
+
+        if (url.pathname === '/api/v4/files/aaaaaaaaaaaaaaaaaaaaaaaaaa/info') {
+            return jsonResponse({ id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'doc.txt' }, { status: 200 });
+        }
+
+        if (url.pathname === '/api/v4/files/aaaaaaaaaaaaaaaaaaaaaaaaaa') {
+            return new Response('file-bytes', { status: 200 });
+        }
+
+        return jsonResponse({ message: `Unhandled path: ${url.pathname}` }, { status: 404 });
+    });
+
+    vi.stubGlobal('fetch', mockFetch);
+    return mockFetch;
+}
+
+function createDeferred<T = void>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+
+describe('MattermostClient session management', () => {
+    it('logs in and immediately logs out at startup while preserving serverVersion', async () => {
+        const state = createMockFetchState('11.9.0.11.9.0.xyz.false');
+        installMattermostFetch(state);
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+        });
+
+        expect(state.loginCount).toBe(1);
+        expect(state.logoutCount).toBe(1);
+        expect(state.activeTokens.size).toBe(0);
+        expect(client.getServerVersion()).toBe('11.9.0.11.9.0.xyz.false');
+    });
+
+    it('preserves startup error behavior for 401 and network failures', async () => {
+        const state = createMockFetchState();
+        installMattermostFetch(state, {
+            onLogin: () =>
+                jsonResponse(
+                    {
+                        id: 'api.user.login.invalid_credentials_email_username',
+                        message: 'Enter a valid email or username and/or password.',
+                        status_code: 401,
+                    },
+                    { status: 401 },
+                ),
+        });
+
+        await expect(
+            MattermostClient.create({ url: BASE_URL, auth: { username: USERNAME, password: 'wrong' } }),
+        ).rejects.toMatchObject({
+            status_code: 401,
+            server_error_id: 'api.user.login.invalid_credentials_email_username',
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn<typeof fetch>(async () => {
+                throw new Error('ECONNREFUSED');
+            }),
+        );
+
+        await expect(
+            MattermostClient.create({ url: BASE_URL, auth: { username: USERNAME, password: PASSWORD } }),
+        ).rejects.toThrow(`Could not connect to Mattermost (${BASE_URL}). Reason:`);
+    });
+
+    it('rejects invalid sessionIdleTimeoutSeconds passed directly to create()', async () => {
+        const state = createMockFetchState();
+        installMattermostFetch(state);
+
+        await expect(
+            MattermostClient.create({
+                url: BASE_URL,
+                auth: { username: USERNAME, password: PASSWORD },
+                sessionIdleTimeoutSeconds: -1,
+            }),
+        ).rejects.toThrow('Invalid session idle timeout');
+
+        await expect(
+            MattermostClient.create({
+                url: BASE_URL,
+                auth: { username: USERNAME, password: PASSWORD },
+                sessionIdleTimeoutSeconds: 1.5,
+            }),
+        ).rejects.toThrow('Invalid session idle timeout');
+    });
+
+    it('keeps PAT auth untouched and never retries on 401', async () => {
+        const state = createMockFetchState();
+        let meCalls = 0;
+        let fileCalls = 0;
+        installMattermostFetch(state, {
+            onRequest: (pathname, token) => {
+                if (pathname === '/api/v4/users/me') {
+                    meCalls += 1;
+                    if (meCalls === 1 && token === 'pat-token') {
+                        return jsonResponse({ id: 'user-1', username: USERNAME }, { status: 200 });
+                    }
+                    return jsonResponse(
+                        { id: 'unauthorized', message: 'Unauthorized', status_code: 401 },
+                        { status: 401 },
+                    );
+                }
+                if (pathname === '/api/v4/files/aaaaaaaaaaaaaaaaaaaaaaaaaa/info') {
+                    fileCalls += 1;
+                    return jsonResponse(
+                        { id: 'unauthorized', message: 'Unauthorized', status_code: 401 },
+                        { status: 401 },
+                    );
+                }
+                return undefined;
+            },
+        });
+
+        const client = await MattermostClient.create({ url: BASE_URL, auth: { token: 'pat-token' } });
+        expect(state.loginCount).toBe(0);
+        expect(state.logoutCount).toBe(0);
+
+        await expect(client.withSession(() => client.api.getMe())).rejects.toMatchObject({ status_code: 401 });
+        expect(meCalls).toBe(2);
+
+        await expect(client.getFileInfo('aaaaaaaaaaaaaaaaaaaaaaaaaa')).rejects.toMatchObject({ status_code: 401 });
+        expect(fileCalls).toBe(1);
+
+        await client.logout();
+        expect(state.loginCount).toBe(0);
+        expect(state.logoutCount).toBe(0);
+    });
+
+    it('deduplicates concurrent logins and tracks ref count until idle timeout expires', async () => {
+        vi.useFakeTimers();
+        const state = createMockFetchState();
+        const loginGate = createDeferred<Response>();
+
+        installMattermostFetch(state, {
+            onLogin: loginNumber => {
+                if (loginNumber === 2) {
+                    return loginGate.promise;
+                }
+                const newToken = `token-${++state.nextTokenId}`;
+                state.activeTokens.add(newToken);
+                return jsonResponse(
+                    { id: 'user-1', username: USERNAME },
+                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
+                );
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 10,
+        });
+        expect(state.loginCount).toBe(1);
+        expect(state.logoutCount).toBe(1);
+
+        const op1Gate = createDeferred<void>();
+        const op2Gate = createDeferred<void>();
+
+        const p1 = client.withSession(async () => {
+            await op1Gate.promise;
+            return client.api.getMe();
+        });
+        const p2 = client.withSession(async () => {
+            await op2Gate.promise;
+            return client.api.getMe();
+        });
+        const p3 = client.withSession(async () => client.api.getMe());
+
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.loginCount).toBe(2);
+
+        const tok = `token-${++state.nextTokenId}`;
+        state.activeTokens.add(tok);
+        loginGate.resolve(
+            jsonResponse(
+                { id: 'user-1', username: USERNAME },
+                { status: 200, headers: { Token: tok, 'X-Version-Id': state.serverVersion } },
+            ),
+        );
+
+        await p3;
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(state.logoutCount).toBe(1); // op1 and op2 are still active
+
+        op1Gate.resolve();
+        await p1;
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(state.logoutCount).toBe(1); // op2 is still active
+
+        op2Gate.resolve();
+        await p2;
+
+        // Timer should reset when a new call arrives before expiry
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(state.logoutCount).toBe(1);
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(2); // reused active session
+
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(state.logoutCount).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('logs out immediately and awaits completion when sessionIdleTimeoutSeconds is 0', async () => {
+        const state = createMockFetchState();
+        installMattermostFetch(state);
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+
+        expect(state.loginCount).toBe(1);
+        expect(state.logoutCount).toBe(1);
+
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(2);
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('serializes a new tool call behind an in-flight logout', async () => {
+        const state = createMockFetchState();
+        const logoutGate = createDeferred<Response>();
+        const events: string[] = [];
+
+        installMattermostFetch(state, {
+            onLogin: loginNumber => {
+                events.push(`login-${loginNumber}`);
+                const newToken = `token-${++state.nextTokenId}`;
+                state.activeTokens.add(newToken);
+                return jsonResponse(
+                    { id: 'user-1', username: USERNAME },
+                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
+                );
+            },
+            onLogout: (logoutNumber, token) => {
+                events.push(`logout-start-${logoutNumber}`);
+                if (logoutNumber === 2) {
+                    return logoutGate.promise.then(response => {
+                        state.activeTokens.delete(token);
+                        events.push(`logout-end-${logoutNumber}`);
+                        return response;
+                    });
+                }
+                state.activeTokens.delete(token);
+                events.push(`logout-end-${logoutNumber}`);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+
+        const firstCall = client.withSession(() => client.api.getMe());
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(events).toContain('logout-start-2');
+        expect(events).not.toContain('login-3');
+
+        const secondCall = client.withSession(() => client.api.getMe());
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(events).not.toContain('login-3');
+
+        logoutGate.resolve(jsonResponse({ status: 'OK' }, { status: 200 }));
+        await Promise.all([firstCall, secondCall]);
+
+        expect(events.indexOf('logout-end-2')).toBeLessThan(events.indexOf('login-3'));
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('retries once on 401 for client.api calls and keeps sync methods synchronous', async () => {
+        const state = createMockFetchState();
+        installMattermostFetch(state);
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+
+        expect(client.api.getUrl()).toBe(BASE_URL);
+        expect(client.api.getFileRoute('aaaaaaaaaaaaaaaaaaaaaaaaaa')).toBe(
+            `${BASE_URL}/api/v4/files/aaaaaaaaaaaaaaaaaaaaaaaaaa`,
+        );
+
+        await client.withSession(async () => {
+            // Simulate server-side session revocation
+            state.activeTokens.clear();
+            const me = await client.api.getMe();
+            expect(me.username).toBe(USERNAME);
+        });
+
+        expect(state.loginCount).toBe(3); // startup + initial session + 401 relogin
+        await client.logout();
+    });
+
+    it('deduplicates concurrent 401 re-logins via generation tracking', async () => {
+        const state = createMockFetchState();
+        const reloginGate = createDeferred<Response>();
+        let meCalls = 0;
+
+        installMattermostFetch(state, {
+            onLogin: loginNumber => {
+                if (loginNumber === 3) {
+                    return reloginGate.promise;
+                }
+                const newToken = `token-${++state.nextTokenId}`;
+                state.activeTokens.add(newToken);
+                return jsonResponse(
+                    { id: 'user-1', username: USERNAME },
+                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
+                );
+            },
+            onRequest: (pathname, token) => {
+                if (pathname === '/api/v4/users/me') {
+                    meCalls += 1;
+                }
+                if (!state.activeTokens.has(token)) {
+                    return jsonResponse({ id: 'expired', message: 'Expired', status_code: 401 }, { status: 401 });
+                }
+                return undefined;
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+
+        await client.withSession(async () => {
+            state.activeTokens.clear();
+            const p1 = client.api.getMe();
+            const p2 = client.api.getMe();
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(state.loginCount).toBe(3);
+
+            const freshToken = `token-${++state.nextTokenId}`;
+            state.activeTokens.add(freshToken);
+            reloginGate.resolve(
+                jsonResponse(
+                    { id: 'user-1', username: USERNAME },
+                    { status: 200, headers: { Token: freshToken, 'X-Version-Id': state.serverVersion } },
+                ),
+            );
+
+            const [r1, r2] = await Promise.all([p1, p2]);
+            expect(r1.username).toBe(USERNAME);
+            expect(r2.username).toBe(USERNAME);
+        });
+
+        expect(state.loginCount).toBe(3);
+        expect(meCalls).toBe(4);
+        await client.logout();
+    });
+
+    it('retries at most once on persistent 401 and does not loop on failed re-login', async () => {
+        const state = createMockFetchState();
+        let meCalls = 0;
+
+        installMattermostFetch(state, {
+            onRequest: pathname => {
+                if (pathname === '/api/v4/users/me') {
+                    meCalls += 1;
+                    return jsonResponse(
+                        { id: 'forbidden', message: 'Unauthorized', status_code: 401 },
+                        { status: 401 },
+                    );
+                }
+                return undefined;
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+
+        await expect(client.withSession(() => client.api.getMe())).rejects.toMatchObject({ status_code: 401 });
+        expect(meCalls).toBe(2);
+        expect(state.loginCount).toBe(3); // startup + initial + single relogin
+        await client.logout();
+
+        // Now fail login during 401 recovery
+        const state2 = createMockFetchState();
+        installMattermostFetch(state2, {
+            onLogin: loginNumber => {
+                if (loginNumber >= 3) {
+                    return jsonResponse(
+                        { id: 'api.user.login.invalid_credentials_email_username', message: 'Bad', status_code: 401 },
+                        { status: 401 },
+                    );
+                }
+                const newToken = `token-${++state2.nextTokenId}`;
+                state2.activeTokens.add(newToken);
+                return jsonResponse(
+                    { id: 'user-1', username: USERNAME },
+                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state2.serverVersion } },
+                );
+            },
+        });
+
+        const client2 = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+        await expect(
+            client2.withSession(async () => {
+                state2.activeTokens.clear();
+                return client2.api.getMe();
+            }),
+        ).rejects.toMatchObject({ status_code: 401 });
+        expect(state2.loginCount).toBe(3);
+    });
+
+    it('retries getFileInfo and downloadFile once on 401 with refreshed Bearer token', async () => {
+        const state = createMockFetchState();
+        installMattermostFetch(state);
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+
+        await client.withSession(async () => {
+            state.activeTokens.clear();
+            const info = await client.getFileInfo('aaaaaaaaaaaaaaaaaaaaaaaaaa');
+            expect(info.name).toBe('doc.txt');
+
+            state.activeTokens.clear();
+            const response = await client.downloadFile('aaaaaaaaaaaaaaaaaaaaaaaaaa');
+            expect(await response.text()).toBe('file-bytes');
+        });
+
+        expect(state.loginCount).toBe(4); // startup + initial + info relogin + download relogin
+        await client.logout();
+    });
+
+    it('skips login for get_server_info while logging in for other tools via registerTool', async () => {
+        const state = createMockFetchState('11.9.0.11.9.0.test.false');
+        installMattermostFetch(state);
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+        expect(state.loginCount).toBe(1);
+        expect(state.logoutCount).toBe(1);
+
+        const handlers = new Map<string, (input: unknown) => Promise<ToolResult>>();
+        const server = {
+            registerTool(name: string, _def: unknown, handler: unknown) {
+                handlers.set(name, handler as (input: unknown) => Promise<ToolResult>);
+            },
+        } as unknown as ToolServer;
+
+        registerTool(server, new GetServerInfoTool(client));
+        registerTool(server, new WhoamiTool(client));
+
+        const infoResult = await handlers.get('get_server_info')?.({});
+        expect(infoResult?.isError).toBeUndefined();
+        expect(state.loginCount).toBe(1);
+        expect(state.logoutCount).toBe(1);
+        expect(infoResult && 'structuredContent' in infoResult ? infoResult.structuredContent : undefined).toEqual({
+            mattermost_url: BASE_URL,
+            server_version: '11.9.0.11.9.0.test.false',
+        });
+
+        const whoamiResult = await handlers.get('whoami')?.({});
+        expect(whoamiResult?.isError).toBeUndefined();
+        expect(state.loginCount).toBe(2);
+        expect(state.logoutCount).toBe(2);
+    });
+
+    it('treats logout() as a no-op when no session is active and waits for in-flight login', async () => {
+        const state = createMockFetchState();
+        const loginGate = createDeferred<Response>();
+
+        installMattermostFetch(state, {
+            onLogin: loginNumber => {
+                if (loginNumber === 2) {
+                    return loginGate.promise;
+                }
+                const newToken = `token-${++state.nextTokenId}`;
+                state.activeTokens.add(newToken);
+                return jsonResponse(
+                    { id: 'user-1', username: USERNAME },
+                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
+                );
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+
+        // Already logged out -> no-op
+        await client.logout();
+        expect(state.logoutCount).toBe(1);
+
+        // Start a session whose login hangs, then call logout()
+        const opPromise = client.withSession(() => client.api.getMe()).catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(state.loginCount).toBe(2);
+
+        const logoutPromise = client.logout();
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(state.logoutCount).toBe(1);
+
+        const newToken = `token-${++state.nextTokenId}`;
+        state.activeTokens.add(newToken);
+        loginGate.resolve(
+            jsonResponse(
+                { id: 'user-1', username: USERNAME },
+                { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
+            ),
+        );
+
+        await logoutPromise;
+        await opPromise;
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('swallows and logs idle logout errors without unhandled rejections', async () => {
+        vi.useFakeTimers();
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const state = createMockFetchState();
+
+        installMattermostFetch(state, {
+            onLogout: logoutNumber => {
+                if (logoutNumber === 2) {
+                    return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                }
+                state.activeTokens.clear();
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 5,
+        });
+
+        await client.withSession(() => client.api.getMe());
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(state.logoutCount).toBe(2);
+        expect(errorSpy).toHaveBeenCalledWith(
+            'Failed to log out from Mattermost after idle timeout.',
+            expect.anything(),
+        );
+    });
+
+    it('does not re-login when logout() revokes a session during an in-flight API call', async () => {
+        const state = createMockFetchState();
+        const meGate = createDeferred<Response>();
+
+        installMattermostFetch(state, {
+            onRequest: pathname => {
+                if (pathname === '/api/v4/users/me') {
+                    return meGate.promise;
+                }
+                return undefined;
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+
+        const opPromise = client.withSession(() => client.api.getMe());
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(state.loginCount).toBe(2);
+
+        const logoutPromise = client.logout();
+        await logoutPromise;
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+
+        meGate.resolve(
+            jsonResponse(
+                { id: 'api.context.session_expired.app_error', message: 'Expired', status_code: 401 },
+                { status: 401 },
+            ),
+        );
+
+        await expect(opPromise).rejects.toMatchObject({ status_code: 401 });
+        expect(state.loginCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+    });
+});

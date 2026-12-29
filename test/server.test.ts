@@ -13,6 +13,7 @@ describe('MCP server instructions', () => {
             mattermost: { url: mattermostUrl, auth: { token: 'test-token' } },
             readonly: false,
             logLevel: 'error',
+            sessionIdleTimeoutSeconds: 60,
         };
         const server = createServer(new MattermostClient({ url: mattermostUrl, token: 'test-token' }), config);
         const handler = createMcpHandler(() => server);

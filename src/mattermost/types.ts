@@ -40,9 +40,13 @@ export type MattermostApi = Pick<
     | 'getUrl'
 >;
 
+export const DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS = 60;
+export const MAX_SESSION_IDLE_TIMEOUT_SECONDS = 2_147_483;
+
 export interface MattermostClientOptions {
     url: string;
     auth: MattermostAuth;
+    sessionIdleTimeoutSeconds?: number;
 }
 
 export type MattermostAuth = { token: string } | { username: string; password: string };

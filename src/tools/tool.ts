@@ -9,6 +9,7 @@ export type ToolDefinition<Input, T, Output extends ToolOutput<T>> = {
     readonly description: string;
     readonly inputSchema: z.ZodType<Input>;
     readonly outputSchema?: z.ZodType<T>;
+    readonly requiresSession?: boolean;
     readonly handler: (client: MattermostClient, input: z.infer<z.ZodType<Input>>) => Promise<Output>;
 };
 export class Tool<Input, T, Output extends ToolOutput<T>> {
@@ -21,6 +22,7 @@ export class Tool<Input, T, Output extends ToolOutput<T>> {
 }
 
 export function registerTool<Input, T, Output extends ToolOutput<T>>(server: ToolServer, tool: Tool<Input, T, Output>) {
+    const requiresSession = tool.definition.requiresSession ?? true;
     server.registerTool(
         tool.definition.name,
         {
@@ -28,6 +30,12 @@ export function registerTool<Input, T, Output extends ToolOutput<T>>(server: Too
             inputSchema: tool.definition.inputSchema,
             outputSchema: tool.definition.outputSchema,
         },
-        async (input: z.infer<z.ZodType<Input>>) => execute(tool.definition.handler.bind(null, tool.client, input)),
+        async (input: z.infer<z.ZodType<Input>>) => {
+            const run = tool.definition.handler.bind(null, tool.client, input);
+            const withSession = tool.client?.withSession;
+            const operation =
+                requiresSession && typeof withSession === 'function' ? () => withSession.call(tool.client, run) : run;
+            return execute(operation);
+        },
     );
 }

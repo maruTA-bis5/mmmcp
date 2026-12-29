@@ -37,6 +37,9 @@ npm run build
 | Password | `MATTERMOST_PASSWORD` | With username | Mattermost password. It cannot be supplied through a CLI option. |
 | Read-only mode | `--readonly` | No | Does not register write tools. |
 | Log level | `--log-level <level>` | No | One of `debug`, `info`, `warn`, or `error`. Defaults to `info`. |
+| Session idle timeout | `--session-idle-timeout <seconds>` | No | Idle timeout in seconds before logging out when using username and password authentication. Non-negative integer (`0` logs out immediately after each tool call, max `2147483`). Defaults to `60`. Ignored for Personal Access Token authentication. |
+
+When authenticating with a username and password, `mmmcp` verifies credentials by logging in and immediately logging out at startup so no idle session is kept open. Subsequent tool calls log in on demand, share the active session across concurrent calls, retry once after re-authenticating on HTTP 401 responses, and log out when the idle timeout expires or on graceful shutdown (signals or stdin EOF). `get_server_info` returns the URL and version captured at startup without starting a session. Personal Access Token authentication does not manage sessions.
 
 Because this is a stdio server, standard output is reserved for the MCP protocol. Logs and errors are written to standard error.
 
