@@ -1510,6 +1510,99 @@ describe('MattermostClient session management', () => {
         expect(stateIdle.activeTokens.has('token-2')).toBe(true);
     });
 
+    it('releases epoch-1 session immediately when sessionIdleTimeoutSeconds is 0 even while an epoch-0 operation is still pending', async () => {
+        const state = createMockFetchState();
+        installMattermostFetch(state);
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+        expect(state.loginCount).toBe(1);
+        expect(state.logoutCount).toBe(1);
+
+        const opAStarted = createDeferred<void>();
+        const opAGate = createDeferred<void>();
+
+        const opA = client.withSession(async () => {
+            opAStarted.resolve();
+            await opAGate.promise;
+            return 'a';
+        });
+        await opAStarted.promise;
+        expect(state.loginCount).toBe(2);
+        expect(state.activeTokens.has('token-2')).toBe(true);
+
+        // Explicit logout advances epoch 0 -> 1 and revokes token-2 while opA is still pending.
+        await client.logout();
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+
+        // opB runs and completes in epoch 1 before opA resolves -> must log out immediately.
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(3);
+        expect(state.logoutCount).toBe(3);
+        expect(state.activeTokens.size).toBe(0);
+
+        // When stale opA finishes later, it must not trigger any spurious logout.
+        opAGate.resolve();
+        await expect(opA).resolves.toBe('a');
+        expect(state.logoutCount).toBe(3);
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('schedules and fires idle logout for epoch-1 session even while an epoch-0 operation is still pending', async () => {
+        vi.useFakeTimers();
+        const state = createMockFetchState();
+        installMattermostFetch(state);
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 5,
+        });
+        expect(state.loginCount).toBe(1);
+        expect(state.logoutCount).toBe(1);
+
+        const opAStarted = createDeferred<void>();
+        const opAGate = createDeferred<void>();
+
+        const opA = client.withSession(async () => {
+            opAStarted.resolve();
+            await opAGate.promise;
+            return 'a';
+        });
+        await opAStarted.promise;
+        expect(state.loginCount).toBe(2);
+        expect(state.activeTokens.has('token-2')).toBe(true);
+
+        // Explicit logout advances epoch 0 -> 1 and revokes token-2 while opA is still pending.
+        await client.logout();
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+
+        // opB runs and completes in epoch 1 before opA resolves -> must schedule idle logout.
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(3);
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.has('token-3')).toBe(true);
+
+        // Idle timer expires and revokes token-3 even though opA is still pending.
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(state.logoutCount).toBe(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(state.logoutCount).toBe(3);
+        expect(state.activeTokens.size).toBe(0);
+
+        // When stale opA finishes later, it must not trigger any spurious logout.
+        opAGate.resolve();
+        await expect(opA).resolves.toBe('a');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(state.logoutCount).toBe(3);
+        expect(state.activeTokens.size).toBe(0);
+    });
+
     it.each([200, 401])('cancels logout response body for status %i before resolving', async status => {
         const state = createMockFetchState();
         const cancelGate = createDeferred<void>();

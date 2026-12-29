@@ -33,7 +33,7 @@ export class MattermostClient {
     private token: string;
     private userAgent: string | undefined;
     private serverVersion: string;
-    private activeOperations = 0;
+    private readonly activeOperationsByEpoch = new Map<number, number>();
     private sessionGeneration = 0;
     private explicitLogoutEpoch = 0;
     private hasActiveSession = false;
@@ -191,7 +191,7 @@ export class MattermostClient {
         }
 
         const startLogoutEpoch = this.explicitLogoutEpoch;
-        this.activeOperations += 1;
+        this.incrementActiveOperations(startLogoutEpoch);
         this.clearIdleLogoutTimer();
         let sessionAcquired = false;
 
@@ -203,9 +203,9 @@ export class MattermostClient {
             }
             return await this.sessionEpochStorage.run(startLogoutEpoch, operation);
         } finally {
-            this.activeOperations -= 1;
+            this.decrementActiveOperations(startLogoutEpoch);
             if (this.explicitLogoutEpoch === startLogoutEpoch && (sessionAcquired || this.hasActiveSession)) {
-                await this.releaseSessionIfIdle();
+                await this.releaseSessionIfIdle(startLogoutEpoch);
             }
         }
     }
@@ -316,8 +316,10 @@ export class MattermostClient {
         requestLogoutEpoch: number,
         operation: () => T | Promise<T>,
     ): Promise<T> {
-        this.activeOperations += 1;
-        this.clearIdleLogoutTimer();
+        this.incrementActiveOperations(requestLogoutEpoch);
+        if (this.explicitLogoutEpoch === requestLogoutEpoch) {
+            this.clearIdleLogoutTimer();
+        }
         let refreshed = false;
         try {
             refreshed = await this.reloginIfNeeded(generation, requestLogoutEpoch);
@@ -326,15 +328,15 @@ export class MattermostClient {
             }
             return await operation();
         } finally {
-            this.activeOperations -= 1;
+            this.decrementActiveOperations(requestLogoutEpoch);
             if (this.explicitLogoutEpoch === requestLogoutEpoch && (refreshed || this.hasActiveSession)) {
-                await this.releaseSessionIfIdle();
+                await this.releaseSessionIfIdle(requestLogoutEpoch);
             }
         }
     }
 
-    private async releaseSessionIfIdle(): Promise<void> {
-        if (this.activeOperations !== 0) {
+    private async releaseSessionIfIdle(epoch: number): Promise<void> {
+        if (this.explicitLogoutEpoch !== epoch || this.getActiveOperations(epoch) !== 0) {
             return;
         }
         if (this.sessionIdleTimeoutMs === 0) {
@@ -343,6 +345,23 @@ export class MattermostClient {
             });
         } else {
             this.scheduleIdleLogout();
+        }
+    }
+
+    private getActiveOperations(epoch: number): number {
+        return this.activeOperationsByEpoch.get(epoch) ?? 0;
+    }
+
+    private incrementActiveOperations(epoch: number): void {
+        this.activeOperationsByEpoch.set(epoch, this.getActiveOperations(epoch) + 1);
+    }
+
+    private decrementActiveOperations(epoch: number): void {
+        const next = this.getActiveOperations(epoch) - 1;
+        if (next <= 0) {
+            this.activeOperationsByEpoch.delete(epoch);
+        } else {
+            this.activeOperationsByEpoch.set(epoch, next);
         }
     }
 
@@ -500,15 +519,18 @@ export class MattermostClient {
         const scheduledLogoutEpoch = this.explicitLogoutEpoch;
         const timer = setTimeout(() => {
             this.idleLogoutTimer = undefined;
-            if (this.activeOperations !== 0 || this.explicitLogoutEpoch !== scheduledLogoutEpoch) {
+            if (
+                this.explicitLogoutEpoch !== scheduledLogoutEpoch ||
+                this.getActiveOperations(scheduledLogoutEpoch) !== 0
+            ) {
                 return;
             }
             void this.performLogout().catch((error: unknown) => {
                 console.error('Failed to log out from Mattermost after idle timeout.', error);
                 if (
-                    this.activeOperations === 0 &&
-                    this.hasActiveSession &&
-                    this.explicitLogoutEpoch === scheduledLogoutEpoch
+                    this.explicitLogoutEpoch === scheduledLogoutEpoch &&
+                    this.getActiveOperations(scheduledLogoutEpoch) === 0 &&
+                    this.hasActiveSession
                 ) {
                     this.scheduleIdleLogout();
                 }
