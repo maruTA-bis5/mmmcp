@@ -66,7 +66,7 @@ describe(
                 adminApi.setUrl(getMattermostUrl());
                 adminApi.setToken(getAdminAccessToken());
                 const admin = await adminApi.getMe();
-                const general = await context.mattermostClient.api.getMe();
+                const me = context.user;
                 const suffix = randomUUID().replaceAll('-', '');
                 const username = `groupname-${suffix}`;
                 const groupUser = await adminApi.createUser(
@@ -83,7 +83,7 @@ describe(
                     });
 
                     expectToolResultIsError(toolResult).toBeFalsy();
-                    const channel = await client.api.createGroupChannel([general.id, admin.id, groupUser.id]);
+                    const channel = await client.api.createGroupChannel([me.id, admin.id, groupUser.id]);
                     const posts = await client.api.getPosts(channel.id, 0, 100);
                     const post = Object.values(posts.posts).find(item => item.message === message);
                     expect(post).toBeDefined();

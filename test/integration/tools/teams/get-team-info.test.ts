@@ -36,8 +36,7 @@ describe(
                     group_constrained: false,
                 } satisfies Team);
                 try {
-                    const user = await client.api.getUserByUsername('general');
-                    await client.api.addToTeam(team.id, user.id);
+                    await client.api.addToTeam(team.id, context.user.id);
                     const expected: GetTeamInfoOutput = {
                         teamId: team.id,
                         displayName: team.display_name,
@@ -58,7 +57,7 @@ describe(
             });
 
             it('should identify the team by team_name (URL name)', () =>
-                withNameFixture(async ({ team }) => {
+                withNameFixture(context.user, async ({ team }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_team_info',
                         arguments: { team_name: team.name.toUpperCase() },

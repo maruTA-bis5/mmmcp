@@ -41,11 +41,11 @@ describe(
 
                 try {
                     const adminUser = await client.api.getMe();
-                    const generalUser = await context.mattermostClient.api.getMe();
+                    const suiteUser = context.user;
                     const existingTeamUserIds = new Set(
                         (await client.api.getTeamMembers(team.id, 0, 60)).map(member => member.user_id),
                     );
-                    for (const user of [adminUser, generalUser]) {
+                    for (const user of [adminUser, suiteUser]) {
                         if (!existingTeamUserIds.has(user.id)) {
                             await client.api.addToTeam(team.id, user.id);
                             existingTeamUserIds.add(user.id);
@@ -61,7 +61,7 @@ describe(
                     const existingChannelUserIds = new Set(
                         (await client.api.getChannelMembers(channel.id, 0, 60)).map(member => member.user_id),
                     );
-                    for (const user of [adminUser, generalUser]) {
+                    for (const user of [adminUser, suiteUser]) {
                         if (!existingChannelUserIds.has(user.id)) {
                             await client.api.addToChannel(user.id, channel.id);
                             existingChannelUserIds.add(user.id);
@@ -118,8 +118,8 @@ describe(
                     expect(nextPage.members[0]?.userId).not.toBe(firstPage.members[0]?.userId);
                     expect([...firstPage.members, ...nextPage.members]).toContainEqual(
                         expect.objectContaining({
-                            userId: generalUser.id,
-                            username: generalUser.username,
+                            userId: suiteUser.id,
+                            username: suiteUser.username,
                         }),
                     );
                 } finally {
@@ -128,7 +128,7 @@ describe(
             });
 
             it('should identify the channel by channel_name and team_name', () =>
-                withNameFixture(async ({ team, channel, general }) => {
+                withNameFixture(context.user, async ({ team, channel, user }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_channel_members',
                         arguments: { channel_name: channel.name, team_name: team.name },
@@ -137,7 +137,7 @@ describe(
                     expectToolResultIsError(toolResult).toBeFalsy();
                     const output = toolResult.structuredContent as { channelId: string; members: { userId: string }[] };
                     expect(output.channelId).toBe(channel.id);
-                    expect(output.members.map(member => member.userId)).toContain(general.id);
+                    expect(output.members.map(member => member.userId)).toContain(user.id);
                 }));
         },
     ),

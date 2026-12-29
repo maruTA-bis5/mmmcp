@@ -37,11 +37,11 @@ describe(
                 } satisfies Team);
                 try {
                     const adminUser = await client.api.getMe();
-                    const generalUser = await context.mattermostClient.api.getMe();
+                    const suiteUser = context.user;
                     const existingUserIds = new Set(
                         (await client.api.getTeamMembers(team.id, 0, 60)).map(member => member.user_id),
                     );
-                    for (const user of [adminUser, generalUser]) {
+                    for (const user of [adminUser, suiteUser]) {
                         if (!existingUserIds.has(user.id)) {
                             await client.api.addToTeam(team.id, user.id);
                             existingUserIds.add(user.id);
@@ -91,8 +91,8 @@ describe(
                     expect(nextPage.members[0]?.userId).not.toBe(firstPage.members[0]?.userId);
                     expect([...firstPage.members, ...nextPage.members]).toContainEqual(
                         expect.objectContaining({
-                            userId: generalUser.id,
-                            username: generalUser.username,
+                            userId: suiteUser.id,
+                            username: suiteUser.username,
                         }),
                     );
                 } finally {
@@ -101,7 +101,7 @@ describe(
             });
 
             it('should identify the team by team_name', () =>
-                withNameFixture(async ({ team, general }) => {
+                withNameFixture(context.user, async ({ team, user }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_team_members',
                         arguments: { team_name: team.name },
@@ -110,7 +110,7 @@ describe(
                     expectToolResultIsError(toolResult).toBeFalsy();
                     const output = toolResult.structuredContent as { teamId: string; members: { userId: string }[] };
                     expect(output.teamId).toBe(team.id);
-                    expect(output.members.map(member => member.userId)).toContain(general.id);
+                    expect(output.members.map(member => member.userId)).toContain(user.id);
                 }));
         },
     ),

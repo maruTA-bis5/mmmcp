@@ -11,15 +11,15 @@ export interface NameFixture {
     team: Team;
     channel: ServerChannel;
     /** The user the MCP tools act as. */
-    general: UserProfile;
+    user: UserProfile;
     admin: UserProfile;
 }
 
 /**
- * Creates a fresh team and public channel that the `general` user belongs to, runs `fn`, and deletes the team.
+ * Creates a fresh team and public channel that `user` belongs to, runs `fn`, and deletes the team.
  * The `admin` user creates both, so it is also a member of the team and the channel.
  */
-export async function withNameFixture<T>(fn: (fixture: NameFixture) => Promise<T>): Promise<T> {
+export async function withNameFixture<T>(user: UserProfile, fn: (fixture: NameFixture) => Promise<T>): Promise<T> {
     const adminClient = await MattermostClient.create({
         url: getMattermostUrl(),
         auth: { token: getAdminAccessToken() },
@@ -44,17 +44,16 @@ export async function withNameFixture<T>(fn: (fixture: NameFixture) => Promise<T
     } satisfies Team);
     let result: T;
     try {
-        const general = await adminClient.api.getUserByUsername('general');
         const admin = await adminClient.api.getMe();
-        await adminClient.api.addToTeam(team.id, general.id);
+        await adminClient.api.addToTeam(team.id, user.id);
         const channel = await adminClient.api.createChannel({
             team_id: team.id,
             name: `integration-channel-${suffix}`,
             display_name: `Integration Channel ${suffix}`,
             type: 'O',
         });
-        await adminClient.api.addToChannel(general.id, channel.id);
-        result = await fn({ adminClient, team, channel, general, admin });
+        await adminClient.api.addToChannel(user.id, channel.id);
+        result = await fn({ adminClient, team, channel, user, admin });
     } finally {
         await adminClient.api.deleteTeam(team.id).catch((error: unknown) => {
             console.error(`Failed to delete integration team ${team.id}:`, error);

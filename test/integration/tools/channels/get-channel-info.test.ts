@@ -36,8 +36,7 @@ describe(
                     group_constrained: false,
                 } satisfies Team);
                 try {
-                    const user = await client.api.getUserByUsername('general');
-                    await client.api.addToTeam(team.id, user.id);
+                    await client.api.addToTeam(team.id, context.user.id);
                     const channel = await client.api.createChannel({
                         team_id: team.id,
                         name: `integration-channel-${suffix}`,
@@ -66,7 +65,7 @@ describe(
             });
 
             it('should identify the channel by channel_name and team_name', () =>
-                withNameFixture(async ({ team, channel }) => {
+                withNameFixture(context.user, async ({ team, channel }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_channel_info',
                         arguments: { channel_name: channel.name, team_name: team.name },
@@ -81,7 +80,7 @@ describe(
                 }));
 
             it('should identify the channel by channel_name and team_id', () =>
-                withNameFixture(async ({ team, channel }) => {
+                withNameFixture(context.user, async ({ team, channel }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_channel_info',
                         arguments: { channel_name: channel.name, team_id: team.id },
@@ -92,7 +91,7 @@ describe(
                 }));
 
             it('should require a team reference with channel_name', () =>
-                withNameFixture(async ({ channel }) => {
+                withNameFixture(context.user, async ({ channel }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_channel_info',
                         arguments: { channel_name: channel.name },
@@ -104,7 +103,7 @@ describe(
                 }));
 
             it('should reject channel_id that does not belong to the given team', () =>
-                withNameFixture(async ({ channel }) => {
+                withNameFixture(context.user, async ({ channel }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_channel_info',
                         arguments: { channel_id: channel.id, team_id: 'a'.repeat(26) },

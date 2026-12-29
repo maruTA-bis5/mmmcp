@@ -45,8 +45,7 @@ describe(
                 let directory: string | undefined;
 
                 try {
-                    const user = await adminClient.getUserByUsername('general');
-                    await adminClient.addToTeam(team.id, user.id);
+                    await adminClient.addToTeam(team.id, context.user.id);
                     const channel = await adminClient.createChannel({
                         team_id: team.id,
                         name: `integration-channel-${suffix}`,

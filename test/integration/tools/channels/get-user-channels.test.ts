@@ -3,7 +3,7 @@ import type { Team } from '@mattermost/types/teams';
 import { describe, expect, it } from 'vitest';
 import { MattermostClient } from '../../../../src/mattermost/client.js';
 import { type GetUserChannelsOutput, GetUserChannelsTool } from '../../../../src/tools/channels/get-user-channels.js';
-import { getAdminAccessToken, getMattermostUrl, getUserAccessToken } from '../../testShared.js';
+import { getAdminAccessToken, getMattermostUrl } from '../../testShared.js';
 import { withNameFixture } from '../nameFixture.js';
 import { expectToolResultIsError, toolTest } from '../toolstestlib.js';
 
@@ -17,11 +17,6 @@ describe(
                     url: getMattermostUrl(),
                     auth: { token: getAdminAccessToken() },
                 });
-                const userClient = await MattermostClient.create({
-                    url: getMattermostUrl(),
-                    auth: { token: getUserAccessToken() },
-                });
-                const user = await adminClient.api.getUserByUsername('general');
                 const suffix = randomUUID().replaceAll('-', '');
                 let teamId: string | undefined;
 
@@ -44,14 +39,14 @@ describe(
                         group_constrained: false,
                     } satisfies Team);
                     teamId = team.id;
-                    await adminClient.api.addToTeam(team.id, user.id);
+                    await adminClient.api.addToTeam(team.id, context.user.id);
                     await adminClient.api.createChannel({
                         team_id: team.id,
                         name: `integration-channel-${suffix}`,
                         display_name: `Integration Channel ${suffix}`,
                         type: 'O',
                     });
-                    const channels = await userClient.api.getMyChannels(team.id);
+                    const channels = await context.mattermostClient.api.getMyChannels(team.id);
                     const expected: GetUserChannelsOutput = {
                         channels: channels.map(channel => ({
                             channelId: channel.id,
@@ -75,7 +70,7 @@ describe(
             });
 
             it('should identify the team by team_name', () =>
-                withNameFixture(async ({ team, channel }) => {
+                withNameFixture(context.user, async ({ team, channel }) => {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'get_user_channels',
                         arguments: { team_name: team.name },

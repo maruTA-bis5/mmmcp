@@ -24,10 +24,10 @@ function textOf(toolResult: CallToolResult): string {
     return toolResult.content?.find(content => content.type === 'text')?.text ?? '';
 }
 
-function expectedPost(post: Post): ReadThreadPost {
+function expectedPost(post: Post, username: string): ReadThreadPost {
     return {
         postId: post.id,
-        username: 'general',
+        username,
         message: post.message,
         createAt: post.create_at,
     };
@@ -62,15 +62,14 @@ describe(
                     group_constrained: false,
                 } satisfies Team);
                 try {
-                    const user = await adminClient.api.getUserByUsername('general');
-                    await adminClient.api.addToTeam(team.id, user.id);
+                    await adminClient.api.addToTeam(team.id, context.user.id);
                     const channel = await adminClient.api.createChannel({
                         team_id: team.id,
                         name: `integration-channel-${suffix}`,
                         display_name: `Integration Channel ${suffix}`,
                         type: 'O',
                     });
-                    await adminClient.api.addToChannel(user.id, channel.id);
+                    await adminClient.api.addToChannel(context.user.id, channel.id);
                     const rootPost = await context.mattermostClient.api.createPost({
                         channel_id: channel.id,
                         message: `Integration root ${suffix}`,
@@ -99,7 +98,10 @@ describe(
                     const output = outputOf(toolResult);
                     expect(output).toEqual({
                         rootPostId: fixture.rootPost.id,
-                        posts: [expectedPost(fixture.rootPost), expectedPost(fixture.replyPost)],
+                        posts: [
+                            expectedPost(fixture.rootPost, context.user.username),
+                            expectedPost(fixture.replyPost, context.user.username),
+                        ],
                     });
                     expect(JSON.parse(textOf(toolResult))).toEqual(output);
                 } finally {
