@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+    createBufferedStdin,
     createShutdownController,
     type ShutdownClient,
     type ShutdownProcessTarget,
@@ -26,6 +27,7 @@ function createHarness(options?: {
     logoutTimeoutMs?: number;
     getClient?: () => ShutdownClient | undefined;
     waitForClient?: () => Promise<ShutdownClient | undefined>;
+    onCleanup?: () => void;
 }) {
     const processEmitter = new EventEmitter();
     const stdinEmitter = new EventEmitter();
@@ -33,6 +35,7 @@ function createHarness(options?: {
     const onError = vi.fn<(message: string, error: unknown) => void>();
     const logout = vi.fn(options?.logout ?? (async () => undefined));
     const close = vi.fn(options?.close ?? (async () => undefined));
+    const onCleanup = vi.fn(options?.onCleanup ?? (() => undefined));
 
     const processTarget: ShutdownProcessTarget = {
         on: (event, listener) => processEmitter.on(event, listener),
@@ -53,6 +56,7 @@ function createHarness(options?: {
         stdin,
         processTarget,
         onError,
+        onCleanup,
     });
 
     return {
@@ -63,6 +67,7 @@ function createHarness(options?: {
         onError,
         logout,
         close,
+        onCleanup,
     };
 }
 
@@ -167,7 +172,7 @@ describe('createShutdownController', () => {
         expect(harness.exit).toHaveBeenCalledWith(0);
     });
 
-    it('detaches all listeners on dispose()', () => {
+    it('detaches all listeners and runs onCleanup once on dispose()', () => {
         const harness = createHarness();
         harness.controller.install();
 
@@ -178,8 +183,8 @@ describe('createShutdownController', () => {
         expect(harness.processEmitter.listenerCount('unhandledRejection')).toBe(1);
         expect(harness.stdinEmitter.listenerCount('end')).toBe(1);
         expect(harness.stdinEmitter.listenerCount('close')).toBe(1);
-        expect(harness.stdinEmitter.listenerCount('readable')).toBe(1);
 
+        harness.controller.dispose();
         harness.controller.dispose();
 
         expect(harness.processEmitter.listenerCount('SIGINT')).toBe(0);
@@ -189,7 +194,7 @@ describe('createShutdownController', () => {
         expect(harness.processEmitter.listenerCount('unhandledRejection')).toBe(0);
         expect(harness.stdinEmitter.listenerCount('end')).toBe(0);
         expect(harness.stdinEmitter.listenerCount('close')).toBe(0);
-        expect(harness.stdinEmitter.listenerCount('readable')).toBe(0);
+        expect(harness.onCleanup).toHaveBeenCalledOnce();
     });
 
     it('keeps listeners installed during cleanup so a second signal routes to the same shutdown, then disposes', async () => {
@@ -207,6 +212,7 @@ describe('createShutdownController', () => {
         expect(harness.controller.isShuttingDown()).toBe(true);
         expect(harness.processEmitter.listenerCount('SIGINT')).toBe(1);
         expect(harness.processEmitter.listenerCount('SIGTERM')).toBe(1);
+        expect(harness.onCleanup).not.toHaveBeenCalled();
         expect(harness.exit).not.toHaveBeenCalled();
 
         // A second signal during cleanup must be absorbed by the same shutdownPromise.
@@ -226,7 +232,7 @@ describe('createShutdownController', () => {
         expect(harness.processEmitter.listenerCount('unhandledRejection')).toBe(0);
         expect(harness.stdinEmitter.listenerCount('end')).toBe(0);
         expect(harness.stdinEmitter.listenerCount('close')).toBe(0);
-        expect(harness.stdinEmitter.listenerCount('readable')).toBe(0);
+        expect(harness.onCleanup).toHaveBeenCalledOnce();
         expect(harness.exit).toHaveBeenCalledTimes(1);
         expect(harness.exit).toHaveBeenCalledWith(130);
     });
@@ -288,21 +294,11 @@ describe('createShutdownController', () => {
         expect(timeoutHarness.exit).toHaveBeenCalledWith(143);
     });
 
-    it('detaches readable on onServerStarting() while keeping end/close/signal listeners intact', () => {
+    it('runs onCleanup once on shutdown() even if install() was never called', async () => {
         const harness = createHarness();
-        harness.controller.install();
-        expect(harness.stdinEmitter.listenerCount('readable')).toBe(1);
-
-        harness.controller.onServerStarting();
-        harness.controller.onServerStarting();
-        expect(harness.stdinEmitter.listenerCount('readable')).toBe(0);
-        expect(harness.stdinEmitter.listenerCount('end')).toBe(1);
-        expect(harness.stdinEmitter.listenerCount('close')).toBe(1);
-        expect(harness.processEmitter.listenerCount('SIGTERM')).toBe(1);
-
-        harness.controller.dispose();
-        expect(harness.stdinEmitter.listenerCount('end')).toBe(0);
-        expect(harness.stdinEmitter.listenerCount('close')).toBe(0);
+        await harness.controller.shutdown(0);
+        expect(harness.onCleanup).toHaveBeenCalledOnce();
+        expect(harness.exit).toHaveBeenCalledWith(0);
     });
 
     it.each([
@@ -332,61 +328,57 @@ describe('createShutdownController', () => {
 
         controller.install();
         expect(controller.isShuttingDown()).toBe(true);
-        expect(stdinEmitter.listenerCount('readable')).toBe(0);
 
         await flushMicrotasks();
         expect(logout).toHaveBeenCalledOnce();
         expect(exit).toHaveBeenCalledWith(0);
     });
 
-    it('preserves early stdin bytes buffered before onServerStarting() on a PassThrough stream', async () => {
+    it('buffers early bytes, forwards error only with listener, and disposes idempotently', async () => {
         const stdin = new PassThrough();
-        const processEmitter = new EventEmitter();
-        const exit = vi.fn<(code: number) => void>();
-        const controller = createShutdownController({
-            client: { logout: async () => undefined },
-            logoutTimeoutMs: 100,
-            stdin,
-            processTarget: {
-                on: (event, listener) => processEmitter.on(event, listener),
-                off: (event, listener) => processEmitter.off(event, listener),
-                exit,
-            },
-        });
-
-        controller.install();
+        const buffered = createBufferedStdin(stdin);
         const payload = '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n';
+
         stdin.write(payload);
         await flushMicrotasks();
 
-        expect(controller.isShuttingDown()).toBe(false);
-        expect(stdin.listenerCount('readable')).toBe(1);
+        // Error without a listener on buffered.stream must not crash.
+        expect(() => stdin.emit('error', new Error('ignored'))).not.toThrow();
+
+        const receivedErrors: Error[] = [];
+        buffered.stream.on('error', error => {
+            receivedErrors.push(error);
+        });
+        const forwardedError = new Error('forwarded');
+        stdin.emit('error', forwardedError);
+        expect(receivedErrors).toEqual([forwardedError]);
 
         const received: string[] = [];
-        controller.onServerStarting();
-        expect(stdin.listenerCount('readable')).toBe(0);
-        stdin.on('data', (chunk: Buffer) => {
+        buffered.stream.on('data', (chunk: Buffer) => {
             received.push(chunk.toString('utf8'));
         });
         await flushMicrotasks();
-
         expect(received.join('')).toBe(payload);
-        expect(controller.isShuttingDown()).toBe(false);
 
-        stdin.end();
-        await flushMicrotasks();
-        expect(exit).toHaveBeenCalledWith(0);
+        expect(stdin.listenerCount('error')).toBe(1);
+        buffered.dispose();
+        buffered.dispose();
+        expect(stdin.listenerCount('error')).toBe(0);
+        expect(stdin.isPaused()).toBe(true);
+        expect(buffered.stream.writableEnded).toBe(true);
     });
 
-    it('detects real OS pipe EOF during pending waitForClient() and exits within logoutTimeoutMs', async () => {
+    it('detects empty real OS pipe EOF during pending waitForClient() and exits within logoutTimeoutMs', async () => {
         const shutdownModuleUrl = new URL('../src/shutdown.ts', import.meta.url).href;
         const script = [
-            `import { createShutdownController } from ${JSON.stringify(shutdownModuleUrl)};`,
+            `import { createBufferedStdin, createShutdownController } from ${JSON.stringify(shutdownModuleUrl)};`,
             // Simulate an active HTTP socket keeping the event loop alive while MattermostClient.create() is pending.
             'const keepAlive = setInterval(() => undefined, 1000);',
+            'const bufferedStdin = createBufferedStdin(process.stdin);',
             'const controller = createShutdownController({',
             '    waitForClient: () => new Promise(() => undefined),',
             '    logoutTimeoutMs: 50,',
+            '    onCleanup: () => bufferedStdin.dispose(),',
             '    onError: (msg) => process.stdout.write("ERR:" + msg + "\\n"),',
             '    processTarget: {',
             '        on: (e, l) => process.on(e, l),',
@@ -435,32 +427,28 @@ describe('createShutdownController', () => {
         expect(elapsedMs).toBeLessThan(1500);
     });
 
-    it('preserves early bytes written to a real OS pipe across onServerStarting() handoff', async () => {
+    it('detects real OS pipe EOF after an unread initialize message during pending waitForClient()', async () => {
         const shutdownModuleUrl = new URL('../src/shutdown.ts', import.meta.url).href;
-        const payload = '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n';
+        const initializePayload =
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}\n';
         const script = [
-            `import { createShutdownController } from ${JSON.stringify(shutdownModuleUrl)};`,
+            `import { createBufferedStdin, createShutdownController } from ${JSON.stringify(shutdownModuleUrl)};`,
+            'const keepAlive = setInterval(() => undefined, 1000);',
+            'const bufferedStdin = createBufferedStdin(process.stdin);',
             'const controller = createShutdownController({',
-            '    client: { logout: async () => undefined },',
-            '    logoutTimeoutMs: 100,',
+            '    waitForClient: () => new Promise(() => undefined),',
+            '    logoutTimeoutMs: 50,',
+            '    onCleanup: () => bufferedStdin.dispose(),',
+            '    onError: (msg) => process.stdout.write("ERR:" + msg + "\\n"),',
             '    processTarget: {',
             '        on: (e, l) => process.on(e, l),',
             '        off: (e, l) => process.off(e, l),',
-            '        exit: (code) => process.exit(code),',
+            '        exit: (code) => {',
+            '            clearInterval(keepAlive);',
+            '            process.stdout.write("EXIT:" + code + "\\n");',
+            '            process.exit(code);',
+            '        },',
             '    },',
-            '});',
-            'process.stdin.once("readable", () => {',
-            '    controller.onServerStarting();',
-            '    const chunks = [];',
-            '    process.stdin.on("data", (chunk) => {',
-            '        chunks.push(chunk.toString("utf8"));',
-            '        const combined = chunks.join("");',
-            '        if (combined.includes("\\n")) {',
-            '            process.stdout.write("DATA:" + combined);',
-            '            controller.dispose();',
-            '            process.exit(0);',
-            '        }',
-            '    });',
             '});',
             'controller.install();',
             'process.stdout.write("READY\\n");',
@@ -486,11 +474,90 @@ describe('createShutdownController', () => {
         child.on('exit', (code, signal) => exited.resolve({ code, signal }));
 
         await ready.promise;
-        child.stdin.write(payload);
+        const closedAt = Date.now();
+        child.stdin.end(initializePayload);
+
+        const result = await exited.promise;
+        const elapsedMs = Date.now() - closedAt;
+
+        expect(stderr).toBe('');
+        expect(result).toEqual({ code: 0, signal: null });
+        expect(stdout).toContain('ERR:Failed to finish Mattermost client startup before shutdown.');
+        expect(stdout).toContain('EXIT:0');
+        expect(elapsedMs).toBeLessThan(1500);
+    });
+
+    it('delivers early and subsequent JSON-RPC messages on a real OS pipe intact to StdioServerTransport', async () => {
+        const shutdownModuleUrl = new URL('../src/shutdown.ts', import.meta.url).href;
+        const firstPayload = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n';
+        const secondPayload = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n';
+        const script = [
+            `import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';`,
+            `import { createBufferedStdin, createShutdownController } from ${JSON.stringify(shutdownModuleUrl)};`,
+            'const bufferedStdin = createBufferedStdin(process.stdin);',
+            'const controller = createShutdownController({',
+            '    client: { logout: async () => undefined },',
+            '    logoutTimeoutMs: 100,',
+            '    onCleanup: () => bufferedStdin.dispose(),',
+            '    processTarget: {',
+            '        on: (e, l) => process.on(e, l),',
+            '        off: (e, l) => process.off(e, l),',
+            '        exit: (code) => process.exit(code),',
+            '    },',
+            '});',
+            'controller.install();',
+            'process.stdout.write("READY\\n");',
+            'setTimeout(async () => {',
+            '    const transport = new StdioServerTransport(bufferedStdin.stream, process.stdout);',
+            '    const messages = [];',
+            '    transport.onmessage = (message) => {',
+            '        messages.push(message);',
+            '        if (messages.length === 1) {',
+            '            process.stdout.write("FIRST_OK\\n");',
+            '        }',
+            '        if (messages.length === 2) {',
+            '            process.stdout.write("MSGS:" + JSON.stringify(messages) + "\\n");',
+            '            transport.close().finally(() => {',
+            '                controller.dispose();',
+            '                process.exit(0);',
+            '            });',
+            '        }',
+            '    };',
+            '    await transport.start();',
+            '}, 50);',
+        ].join('\n');
+
+        const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+
+        let stdout = '';
+        let stderr = '';
+        const ready = createDeferred<void>();
+        const firstReceived = createDeferred<void>();
+        const exited = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
+        child.stdout.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString('utf8');
+            if (stdout.includes('READY\n')) {
+                ready.resolve();
+            }
+            if (stdout.includes('FIRST_OK\n')) {
+                firstReceived.resolve();
+            }
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+            stderr += chunk.toString('utf8');
+        });
+        child.on('exit', (code, signal) => exited.resolve({ code, signal }));
+
+        await ready.promise;
+        child.stdin.write(firstPayload);
+        await firstReceived.promise;
+        child.stdin.write(secondPayload);
 
         const result = await exited.promise;
         expect(stderr).toBe('');
         expect(result).toEqual({ code: 0, signal: null });
-        expect(stdout).toContain(`DATA:${payload}`);
+        expect(stdout).toContain(`MSGS:${JSON.stringify([JSON.parse(firstPayload), JSON.parse(secondPayload)])}\n`);
     });
 });

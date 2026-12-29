@@ -1124,11 +1124,12 @@ describe('MattermostClient session management', () => {
         },
     );
 
-    it('caps revocation retries per logout() call, rotates failed tokens, and drains all on recovery', async () => {
+    it('caps background revocation batches, rotates failed tokens, and drains all on explicit logout()', async () => {
         const state = createMockFetchState();
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
         let failLogout = true;
         let currentCallAttempts: string[] = [];
+        const batchSizes: number[] = [];
 
         installMattermostFetch(state, {
             onLogout: (_logoutNumber, token) => {
@@ -1159,7 +1160,7 @@ describe('MattermostClient session management', () => {
         }
         expect(state.activeTokens.size).toBe(7);
 
-        // A single logout() call sends at most 5 requests.
+        // During an outage, explicit logout() stops after one zero-progress batch of at most 5 requests.
         currentCallAttempts = [];
         await expect(client.logout()).rejects.toMatchObject({ status_code: 500 });
         const firstBatch = [...currentCallAttempts];
@@ -1173,16 +1174,29 @@ describe('MattermostClient session management', () => {
         const combined = new Set([...firstBatch, ...secondBatch]);
         expect(combined.size).toBe(7);
 
-        // Once the server recovers, subsequent logout() calls drain all 7 retained tokens (5 + 2).
+        // Once the server recovers, a single explicit logout() drains all 7 retained tokens in batches (5 + 2).
         failLogout = false;
+        let lastBatchStart = 0;
         currentCallAttempts = [];
-        await client.logout();
-        expect(currentCallAttempts).toHaveLength(5);
-        expect(state.activeTokens.size).toBe(2);
+        const baseFetch = globalThis.fetch;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn<typeof fetch>(async (input, init) => {
+                const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+                if (url.pathname === '/api/v4/users/logout' && currentCallAttempts.length - lastBatchStart === 5) {
+                    batchSizes.push(5);
+                    lastBatchStart = currentCallAttempts.length;
+                }
+                return baseFetch(input, init);
+            }),
+        );
 
-        currentCallAttempts = [];
         await client.logout();
-        expect(currentCallAttempts).toHaveLength(2);
+        if (currentCallAttempts.length > lastBatchStart) {
+            batchSizes.push(currentCallAttempts.length - lastBatchStart);
+        }
+        expect(batchSizes).toEqual([5, 2]);
+        expect(currentCallAttempts).toHaveLength(7);
         expect(state.activeTokens.size).toBe(0);
         expect(state.revokedTokens.size).toBe(7);
 
@@ -1192,7 +1206,57 @@ describe('MattermostClient session management', () => {
         expect(currentCallAttempts).toHaveLength(0);
     });
 
-    it('bounds total retained pending revocation tokens by evicting the oldest entries', async () => {
+    it('waits for an in-flight background logout batch and then drains remaining tokens on explicit logout()', async () => {
+        const state = createMockFetchState();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let failLogout = true;
+        let backgroundBatchGate: ReturnType<typeof createDeferred<void>> | undefined;
+        let gatedRequestsSeen = 0;
+
+        installMattermostFetch(state, {
+            onLogout: async (_logoutNumber, token) => {
+                if (failLogout) {
+                    return jsonResponse({ message: 'Service unavailable', status_code: 500 }, { status: 500 });
+                }
+                if (backgroundBatchGate !== undefined && gatedRequestsSeen < 5) {
+                    gatedRequestsSeen += 1;
+                    await backgroundBatchGate.promise;
+                }
+                state.activeTokens.delete(token);
+                state.revokedTokens.add(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+
+        // Accumulate 6 unrevoked tokens (token-1..token-6).
+        for (let i = 0; i < 5; i += 1) {
+            await client.withSession(() => client.api.getMe());
+        }
+        expect(state.activeTokens.size).toBe(6);
+
+        // Server recovers; 7th session triggers a background logout batch of 5 (leaving 2 tokens).
+        failLogout = false;
+        backgroundBatchGate = createDeferred<void>();
+        const runtimeCall = client.withSession(() => client.api.getMe());
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(gatedRequestsSeen).toBe(5);
+
+        // Explicit logout() waits for the in-flight background batch, then drains the remaining 2 tokens.
+        const explicitLogout = client.logout();
+        backgroundBatchGate.resolve();
+        await Promise.all([runtimeCall, explicitLogout]);
+
+        expect(state.activeTokens.size).toBe(0);
+        expect(state.revokedTokens.size).toBe(7);
+    });
+
+    it('blocks new sessions at 64 pending revocations without evicting, drains all on recovery, and resumes', async () => {
         const state = createMockFetchState();
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
         let failLogout = true;
@@ -1216,25 +1280,81 @@ describe('MattermostClient session management', () => {
             sessionIdleTimeoutSeconds: 0,
         });
 
-        for (let i = 0; i < 65; i += 1) {
+        // Accumulate 64 unrevoked tokens (token-1 from startup + token-2..token-64 from runtime sessions).
+        for (let i = 0; i < 63; i += 1) {
             currentCallAttempts = [];
             await client.withSession(() => client.api.getMe());
             expect(currentCallAttempts.length).toBeLessThanOrEqual(5);
         }
+        expect(state.loginCount).toBe(64);
+        expect(state.activeTokens.size).toBe(64);
 
-        // Drain on recovery and verify at most 64 tokens were retained (oldest evicted).
+        // Attempting a 65th session during the outage tries one bounded revocation batch, does not evict,
+        // does not create a 65th login, and throws the backpressure error.
+        currentCallAttempts = [];
+        await expect(client.withSession(() => client.api.getMe())).rejects.toThrow(
+            'Cannot create a new Mattermost session while too many previous sessions are pending logout.',
+        );
+        expect(currentCallAttempts).toHaveLength(5);
+        expect(state.loginCount).toBe(64);
+        expect(state.activeTokens.size).toBe(64);
+
+        // Once the server recovers, a single explicit logout() revokes all 64 tokens.
         failLogout = false;
-        let drainedCount = 0;
-        for (let i = 0; i < 20; i += 1) {
-            currentCallAttempts = [];
-            await client.logout();
-            drainedCount += currentCallAttempts.length;
-            if (currentCallAttempts.length === 0) {
-                break;
-            }
-        }
-        expect(drainedCount).toBe(64);
+        currentCallAttempts = [];
+        await client.logout();
+        expect(currentCallAttempts).toHaveLength(64);
+        expect(state.activeTokens.size).toBe(0);
         expect(state.revokedTokens.size).toBe(64);
+
+        // Subsequent sessions succeed again and clean up properly.
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(65);
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('self-heals at the 64-token backpressure cap once the server recovers', async () => {
+        const state = createMockFetchState();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let failLogout = true;
+        let currentCallAttempts: string[] = [];
+
+        installMattermostFetch(state, {
+            onLogout: (_logoutNumber, token) => {
+                currentCallAttempts.push(token);
+                if (failLogout) {
+                    return jsonResponse({ message: 'Service unavailable', status_code: 500 }, { status: 500 });
+                }
+                state.activeTokens.delete(token);
+                state.revokedTokens.add(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+
+        for (let i = 0; i < 63; i += 1) {
+            await client.withSession(() => client.api.getMe());
+        }
+        expect(state.activeTokens.size).toBe(64);
+
+        // Server recovers without calling explicit logout(): next withSession() revokes a batch of 5,
+        // freeing room to log in and complete the call.
+        failLogout = false;
+        currentCallAttempts = [];
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(65);
+        expect(currentCallAttempts).toHaveLength(10); // 5 in ensureSession recovery + 5 on idle release
+        expect(state.revokedTokens.size).toBe(10);
+        expect(state.activeTokens.size).toBe(55);
+
+        await client.logout();
+        expect(state.activeTokens.size).toBe(0);
+        expect(state.revokedTokens.size).toBe(65);
     });
 
     it.each([200, 401])('cancels logout response body for status %i before resolving', async status => {

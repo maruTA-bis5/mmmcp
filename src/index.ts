@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 
-import { type StdioServerHandle, serveStdio } from '@modelcontextprotocol/server/stdio';
+import { type StdioServerHandle, StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
 
 import { parseConfig } from './config.js';
 import { MattermostClient } from './mattermost/client.js';
 import { createServer } from './server.js';
-import { createShutdownController } from './shutdown.js';
+import { createBufferedStdin, createShutdownController } from './shutdown.js';
 
 const config = parseConfig();
 let client: MattermostClient | undefined;
 let handle: StdioServerHandle | undefined;
+
+const bufferedStdin = createBufferedStdin(process.stdin);
 
 const startupClientPromise = MattermostClient.create({
     ...config.mattermost,
@@ -20,6 +22,7 @@ const shutdownController = createShutdownController({
     getClient: () => client,
     waitForClient: () => startupClientPromise,
     getHandle: () => handle,
+    onCleanup: () => bufferedStdin.dispose(),
 });
 shutdownController.install();
 
@@ -36,8 +39,8 @@ try {
 
 const resolvedClient = client;
 if (resolvedClient !== undefined && !shutdownController.isShuttingDown()) {
-    shutdownController.onServerStarting();
     handle = serveStdio(() => createServer(resolvedClient, config), {
+        transport: new StdioServerTransport(bufferedStdin.stream, process.stdout),
         onerror: error => {
             console.error('MCP stdio server error.', error);
         },
