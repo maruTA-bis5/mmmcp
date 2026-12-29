@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createBufferedStdin,
@@ -10,6 +10,32 @@ import {
     type ShutdownProcessTarget,
     type ShutdownStdinTarget,
 } from '../src/shutdown.js';
+
+const spawnedChildren: Array<{ child: ChildProcessWithoutNullStreams; closed: Promise<void> }> = [];
+
+function spawnNodeScript(script: string): ChildProcessWithoutNullStreams {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const closed = new Promise<void>(resolve => {
+        child.once('close', () => resolve());
+        child.once('error', () => resolve());
+    });
+    spawnedChildren.push({ child, closed });
+    return child;
+}
+
+afterEach(async () => {
+    const entries = spawnedChildren.splice(0);
+    await Promise.all(
+        entries.map(async ({ child, closed }) => {
+            if (child.exitCode === null && child.signalCode === null) {
+                child.kill('SIGKILL');
+            }
+            await closed;
+        }),
+    );
+});
 
 function createDeferred<T = void>() {
     let resolve!: (value: T | PromiseLike<T>) => void;
@@ -394,9 +420,7 @@ describe('createShutdownController', () => {
             'process.stdout.write("READY\\n");',
         ].join('\n');
 
-        const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-            stdio: ['pipe', 'pipe', 'pipe'],
-        });
+        const child = spawnNodeScript(script);
 
         let stdout = '';
         let stderr = '';
@@ -454,9 +478,7 @@ describe('createShutdownController', () => {
             'process.stdout.write("READY\\n");',
         ].join('\n');
 
-        const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-            stdio: ['pipe', 'pipe', 'pipe'],
-        });
+        const child = spawnNodeScript(script);
 
         let stdout = '';
         let stderr = '';
@@ -527,9 +549,7 @@ describe('createShutdownController', () => {
             '}, 50);',
         ].join('\n');
 
-        const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
-            stdio: ['pipe', 'pipe', 'pipe'],
-        });
+        const child = spawnNodeScript(script);
 
         let stdout = '';
         let stderr = '';
