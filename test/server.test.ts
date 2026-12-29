@@ -15,7 +15,7 @@ describe('MCP server instructions', () => {
             logLevel: 'error',
             sessionIdleTimeoutSeconds: 60,
         };
-        const server = createServer(new MattermostClient({ url: mattermostUrl, token: 'test-token' }), config);
+        const server = createServer(MattermostClient.fromToken({ url: mattermostUrl, token: 'test-token' }), config);
         const handler = createMcpHandler(() => server);
         const transport = new StreamableHTTPClientTransport(new URL('http://test.local/mcp'), {
             fetch: (url, init) => handler.fetch(new Request(url, init)),

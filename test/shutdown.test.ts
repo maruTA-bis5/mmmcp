@@ -48,7 +48,7 @@ function createDeferred<T = void>() {
 }
 
 function createHarness(options?: {
-    logout?: () => Promise<void>;
+    logout?: (timeoutMs?: number) => Promise<void>;
     close?: () => Promise<void>;
     logoutTimeoutMs?: number;
     getClient?: () => ShutdownClient | undefined;
@@ -325,6 +325,45 @@ describe('createShutdownController', () => {
         await harness.controller.shutdown(0);
         expect(harness.onCleanup).toHaveBeenCalledOnce();
         expect(harness.exit).toHaveBeenCalledWith(0);
+    });
+
+    it('shares a single logoutTimeoutMs deadline across handle.close(), waitForClient(), and client.logout()', async () => {
+        const harness = createHarness({
+            close: () => new Promise<void>(resolve => setTimeout(resolve, 40)),
+            logoutTimeoutMs: 120,
+        });
+        harness.controller.install();
+
+        await harness.controller.shutdown(0);
+
+        expect(harness.logout).toHaveBeenCalledOnce();
+        const passedBudget = harness.logout.mock.calls[0]?.[0];
+        expect(typeof passedBudget).toBe('number');
+        expect(passedBudget).toBeGreaterThan(0);
+        expect(passedBudget).toBeLessThanOrEqual(90);
+        expect(harness.exit).toHaveBeenCalledWith(0);
+
+        const exhaustedHarness = createHarness({
+            close: () => new Promise<void>(() => undefined),
+            logoutTimeoutMs: 25,
+        });
+        exhaustedHarness.controller.install();
+
+        const startedAt = Date.now();
+        await exhaustedHarness.controller.shutdown(143);
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(exhaustedHarness.logout).not.toHaveBeenCalled();
+        expect(exhaustedHarness.onError).toHaveBeenCalledWith(
+            'Failed to close MCP server.',
+            expect.objectContaining({ message: 'MCP server close timed out.' }),
+        );
+        expect(exhaustedHarness.onError).toHaveBeenCalledWith(
+            'Failed to log out from Mattermost.',
+            expect.objectContaining({ message: 'Mattermost logout timed out.' }),
+        );
+        expect(elapsedMs).toBeLessThan(100);
+        expect(exhaustedHarness.exit).toHaveBeenCalledWith(143);
     });
 
     it.each([

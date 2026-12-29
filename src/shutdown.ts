@@ -1,7 +1,9 @@
 import { PassThrough, type Readable } from 'node:stream';
 
 export const DEFAULT_LOGOUT_TIMEOUT_MS = 5000;
-const DEFAULT_STDIN_BUFFER_SIZE = 10 * 1024 * 1024;
+// Node.js stream backpressure threshold: sending more than 10 MiB before serveStdio()
+// starts reading pauses stdin until the transport attaches.
+const DEFAULT_STARTUP_STDIN_HIGH_WATER_MARK = 10 * 1024 * 1024;
 
 export interface BufferedStdin {
     stream: PassThrough;
@@ -9,7 +11,7 @@ export interface BufferedStdin {
 }
 
 export function createBufferedStdin(stdin: Readable = process.stdin): BufferedStdin {
-    const stream = new PassThrough({ highWaterMark: DEFAULT_STDIN_BUFFER_SIZE });
+    const stream = new PassThrough({ highWaterMark: DEFAULT_STARTUP_STDIN_HIGH_WATER_MARK });
     let disposed = false;
 
     // Piping puts stdin into flowing mode immediately so Node detects EOF even when unread
@@ -48,7 +50,7 @@ export function createBufferedStdin(stdin: Readable = process.stdin): BufferedSt
 }
 
 export interface ShutdownClient {
-    logout(): Promise<void>;
+    logout(timeoutMs?: number): Promise<void>;
 }
 
 export interface ClosableServerHandle {
@@ -176,11 +178,13 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
         }
 
         shutdownPromise = (async () => {
+            const deadline = Date.now() + logoutTimeoutMs;
+            const remainingMs = (): number => deadline - Date.now();
             try {
                 const handle = getHandle?.();
                 if (handle !== undefined) {
                     try {
-                        await withTimeout(handle.close(), logoutTimeoutMs, 'MCP server close timed out.');
+                        await withTimeout(handle.close(), Math.max(0, remainingMs()), 'MCP server close timed out.');
                     } catch (error: unknown) {
                         onError('Failed to close MCP server.', error);
                     }
@@ -188,22 +192,39 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
 
                 let resolvedClient = getClient?.() ?? client;
                 if (resolvedClient === undefined && waitForClient !== undefined) {
-                    try {
-                        resolvedClient = await withTimeout(
-                            waitForClient(),
-                            logoutTimeoutMs,
-                            'Mattermost client startup timed out.',
+                    const remaining = remainingMs();
+                    if (remaining <= 0) {
+                        onError(
+                            'Failed to finish Mattermost client startup before shutdown.',
+                            new Error('Mattermost client startup timed out.'),
                         );
-                    } catch (error: unknown) {
-                        onError('Failed to finish Mattermost client startup before shutdown.', error);
+                    } else {
+                        try {
+                            resolvedClient = await withTimeout(
+                                waitForClient(),
+                                remaining,
+                                'Mattermost client startup timed out.',
+                            );
+                        } catch (error: unknown) {
+                            onError('Failed to finish Mattermost client startup before shutdown.', error);
+                        }
                     }
                 }
 
                 if (resolvedClient !== undefined) {
-                    try {
-                        await withTimeout(resolvedClient.logout(), logoutTimeoutMs, 'Mattermost logout timed out.');
-                    } catch (error: unknown) {
-                        onError('Failed to log out from Mattermost.', error);
+                    const remaining = remainingMs();
+                    if (remaining <= 0) {
+                        onError('Failed to log out from Mattermost.', new Error('Mattermost logout timed out.'));
+                    } else {
+                        try {
+                            await withTimeout(
+                                resolvedClient.logout(remaining),
+                                remaining,
+                                'Mattermost logout timed out.',
+                            );
+                        } catch (error: unknown) {
+                            onError('Failed to log out from Mattermost.', error);
+                        }
                     }
                 }
             } finally {

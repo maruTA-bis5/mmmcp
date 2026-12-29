@@ -47,7 +47,7 @@ describe('file tools', () => {
         const fetchMock = vi.fn(async () => new Response(JSON.stringify({ name: 'report.pdf' })));
         vi.stubGlobal('fetch', fetchMock);
         try {
-            const client = new MattermostClient({ url: 'https://mattermost.example', token: 'test-token' });
+            const client = MattermostClient.fromToken({ url: 'https://mattermost.example', token: 'test-token' });
             await expect(client.getFileInfo('aaaaaaaaaaaaaaaaaaaaaaaaaa')).resolves.toMatchObject({
                 name: 'report.pdf',
             });

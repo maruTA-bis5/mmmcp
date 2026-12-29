@@ -30,6 +30,25 @@ function createMockFetchState(serverVersion = '11.9.0.11.9.0.abc.false'): MockFe
     };
 }
 
+function issueToken(state: MockFetchState): string {
+    const newToken = `token-${++state.nextTokenId}`;
+    state.activeTokens.add(newToken);
+    return newToken;
+}
+
+function loginSuccessResponse(state: MockFetchState, token = issueToken(state)): Response {
+    return jsonResponse(
+        { id: 'user-1', username: USERNAME },
+        {
+            status: 200,
+            headers: {
+                Token: token,
+                'X-Version-Id': state.serverVersion,
+            },
+        },
+    );
+}
+
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
     const headers = new Headers(init.headers);
     if (!headers.has('Content-Type')) {
@@ -65,18 +84,7 @@ function installMattermostFetch(
             if (options?.onLogin) {
                 return options.onLogin(state.loginCount);
             }
-            const newToken = `token-${++state.nextTokenId}`;
-            state.activeTokens.add(newToken);
-            return jsonResponse(
-                { id: 'user-1', username: USERNAME },
-                {
-                    status: 200,
-                    headers: {
-                        Token: newToken,
-                        'X-Version-Id': state.serverVersion,
-                    },
-                },
-            );
+            return loginSuccessResponse(state);
         }
 
         if (url.pathname === '/api/v4/users/logout') {
@@ -268,17 +276,7 @@ describe('MattermostClient session management', () => {
         const loginGate = createDeferred<Response>();
 
         installMattermostFetch(state, {
-            onLogin: loginNumber => {
-                if (loginNumber === 2) {
-                    return loginGate.promise;
-                }
-                const newToken = `token-${++state.nextTokenId}`;
-                state.activeTokens.add(newToken);
-                return jsonResponse(
-                    { id: 'user-1', username: USERNAME },
-                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
-                );
-            },
+            onLogin: loginNumber => (loginNumber === 2 ? loginGate.promise : loginSuccessResponse(state)),
         });
 
         const client = await MattermostClient.create({
@@ -305,14 +303,7 @@ describe('MattermostClient session management', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(state.loginCount).toBe(2);
 
-        const tok = `token-${++state.nextTokenId}`;
-        state.activeTokens.add(tok);
-        loginGate.resolve(
-            jsonResponse(
-                { id: 'user-1', username: USERNAME },
-                { status: 200, headers: { Token: tok, 'X-Version-Id': state.serverVersion } },
-            ),
-        );
+        loginGate.resolve(loginSuccessResponse(state));
 
         await p3;
         await vi.advanceTimersByTimeAsync(15_000);
@@ -367,12 +358,7 @@ describe('MattermostClient session management', () => {
         installMattermostFetch(state, {
             onLogin: loginNumber => {
                 events.push(`login-${loginNumber}`);
-                const newToken = `token-${++state.nextTokenId}`;
-                state.activeTokens.add(newToken);
-                return jsonResponse(
-                    { id: 'user-1', username: USERNAME },
-                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
-                );
+                return loginSuccessResponse(state);
             },
             onLogout: (logoutNumber, token) => {
                 events.push(`logout-start-${logoutNumber}`);
@@ -443,17 +429,7 @@ describe('MattermostClient session management', () => {
         let meCalls = 0;
 
         installMattermostFetch(state, {
-            onLogin: loginNumber => {
-                if (loginNumber === 3) {
-                    return reloginGate.promise;
-                }
-                const newToken = `token-${++state.nextTokenId}`;
-                state.activeTokens.add(newToken);
-                return jsonResponse(
-                    { id: 'user-1', username: USERNAME },
-                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
-                );
-            },
+            onLogin: loginNumber => (loginNumber === 3 ? reloginGate.promise : loginSuccessResponse(state)),
             onRequest: (pathname, token) => {
                 if (pathname === '/api/v4/users/me') {
                     meCalls += 1;
@@ -478,14 +454,7 @@ describe('MattermostClient session management', () => {
             await new Promise(resolve => setTimeout(resolve, 20));
             expect(state.loginCount).toBe(3);
 
-            const freshToken = `token-${++state.nextTokenId}`;
-            state.activeTokens.add(freshToken);
-            reloginGate.resolve(
-                jsonResponse(
-                    { id: 'user-1', username: USERNAME },
-                    { status: 200, headers: { Token: freshToken, 'X-Version-Id': state.serverVersion } },
-                ),
-            );
+            reloginGate.resolve(loginSuccessResponse(state));
 
             const [r1, r2] = await Promise.all([p1, p2]);
             expect(r1.username).toBe(USERNAME);
@@ -535,12 +504,7 @@ describe('MattermostClient session management', () => {
                         { status: 401 },
                     );
                 }
-                const newToken = `token-${++state2.nextTokenId}`;
-                state2.activeTokens.add(newToken);
-                return jsonResponse(
-                    { id: 'user-1', username: USERNAME },
-                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state2.serverVersion } },
-                );
+                return loginSuccessResponse(state2);
             },
         });
 
@@ -624,17 +588,7 @@ describe('MattermostClient session management', () => {
         const loginGate = createDeferred<Response>();
 
         installMattermostFetch(state, {
-            onLogin: loginNumber => {
-                if (loginNumber === 2) {
-                    return loginGate.promise;
-                }
-                const newToken = `token-${++state.nextTokenId}`;
-                state.activeTokens.add(newToken);
-                return jsonResponse(
-                    { id: 'user-1', username: USERNAME },
-                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
-                );
-            },
+            onLogin: loginNumber => (loginNumber === 2 ? loginGate.promise : loginSuccessResponse(state)),
         });
 
         const client = await MattermostClient.create({
@@ -656,14 +610,7 @@ describe('MattermostClient session management', () => {
         await new Promise(resolve => setTimeout(resolve, 10));
         expect(state.logoutCount).toBe(1);
 
-        const newToken = `token-${++state.nextTokenId}`;
-        state.activeTokens.add(newToken);
-        loginGate.resolve(
-            jsonResponse(
-                { id: 'user-1', username: USERNAME },
-                { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
-            ),
-        );
+        loginGate.resolve(loginSuccessResponse(state));
 
         await logoutPromise;
         await opPromise;
@@ -772,6 +719,9 @@ describe('MattermostClient session management', () => {
                 if (logoutNumber === 2) {
                     return logoutGate2.promise;
                 }
+                if (logoutNumber === 3) {
+                    return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                }
                 state2.activeTokens.delete(token);
                 state2.revokedTokens.add(token);
                 return jsonResponse({ status: 'OK' }, { status: 200 });
@@ -791,10 +741,12 @@ describe('MattermostClient session management', () => {
         const explicitLogoutPromise = client2.logout();
         logoutGate2.resolve(jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 }));
         await expect(explicitLogoutPromise).rejects.toMatchObject({ status_code: 500 });
+        // Explicit logout retried once (logout #3) after joining failing idle logout #2.
+        expect(state2.logoutCount).toBe(3);
 
         await vi.advanceTimersByTimeAsync(15_000);
-        // Must not reschedule the idle timer after explicit logout() incremented explicitLogoutEpoch.
-        expect(state2.logoutCount).toBe(2);
+        // Must not reschedule the idle timer after explicit logout() incremented logoutEpoch.
+        expect(state2.logoutCount).toBe(3);
     });
 
     it('does not re-login when logout() revokes a session during an in-flight API call', async () => {
@@ -1010,24 +962,13 @@ describe('MattermostClient session management', () => {
         const state = createMockFetchState();
         installMattermostFetch(state, {
             onLogin: loginNumber => {
-                if (loginNumber === 1) {
+                if (loginNumber === 1 || loginNumber === 3) {
                     return jsonResponse(
                         { id: 'user-1', username: USERNAME },
                         { status: 200, headers: { 'X-Version-Id': state.serverVersion } },
                     );
                 }
-                if (loginNumber === 3) {
-                    return jsonResponse(
-                        { id: 'user-1', username: USERNAME },
-                        { status: 200, headers: { 'X-Version-Id': state.serverVersion } },
-                    );
-                }
-                const newToken = `token-${++state.nextTokenId}`;
-                state.activeTokens.add(newToken);
-                return jsonResponse(
-                    { id: 'user-1', username: USERNAME },
-                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
-                );
+                return loginSuccessResponse(state);
             },
         });
 
@@ -1428,6 +1369,9 @@ describe('MattermostClient session management', () => {
                 if (logoutNumber === 2) {
                     return logoutGateZero.promise;
                 }
+                if (logoutNumber === 3) {
+                    return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                }
                 stateZero.activeTokens.delete(token);
                 stateZero.revokedTokens.add(token);
                 return jsonResponse({ status: 'OK' }, { status: 200 });
@@ -1460,8 +1404,8 @@ describe('MattermostClient session management', () => {
         await expect(explicitLogoutZero).rejects.toMatchObject({ status_code: 500 });
         await staleWaiterAssertionZero;
 
-        // staleWaiter's finally must NOT fire a spurious logout #3.
-        expect(stateZero.logoutCount).toBe(2);
+        // Explicit logout retried once (logout #3); staleWaiter's finally must NOT fire a spurious logout #4.
+        expect(stateZero.logoutCount).toBe(3);
         expect(stateZero.activeTokens.has('token-2')).toBe(true);
 
         // Case 2: sessionIdleTimeoutSeconds > 0
@@ -1472,6 +1416,9 @@ describe('MattermostClient session management', () => {
             onLogout: (logoutNumber, token) => {
                 if (logoutNumber === 2) {
                     return logoutGateIdle.promise;
+                }
+                if (logoutNumber === 3) {
+                    return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
                 }
                 stateIdle.activeTokens.delete(token);
                 stateIdle.revokedTokens.add(token);
@@ -1504,9 +1451,9 @@ describe('MattermostClient session management', () => {
         await expect(explicitLogoutIdle).rejects.toMatchObject({ status_code: 500 });
         await staleWaiterAssertionIdle;
 
-        // staleWaiter's finally must NOT have resurrected an idle retry timer with the new explicitLogoutEpoch.
+        // Explicit logout retried once (logout #3); staleWaiter's finally must NOT have resurrected an idle retry timer.
         await vi.advanceTimersByTimeAsync(15_000);
-        expect(stateIdle.logoutCount).toBe(2);
+        expect(stateIdle.logoutCount).toBe(3);
         expect(stateIdle.activeTokens.has('token-2')).toBe(true);
     });
 
@@ -1675,5 +1622,158 @@ describe('MattermostClient session management', () => {
         await client.withSession(() => client.api.getMe());
         await expect(client.logout()).rejects.toThrow('Mattermost logout timed out.');
         expect(cancelSpy).toHaveBeenCalledOnce();
+    });
+
+    it('retries once when explicit logout() joins an in-flight idle logout that fails with 500', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        // Case 1: retry succeeds and revokes the session cleanly.
+        const stateRecover = createMockFetchState();
+        const idleLogoutGateRecover = createDeferred<Response>();
+
+        installMattermostFetch(stateRecover, {
+            onLogout: (logoutNumber, token) => {
+                if (logoutNumber === 2) {
+                    return idleLogoutGateRecover.promise;
+                }
+                stateRecover.activeTokens.delete(token);
+                stateRecover.revokedTokens.add(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const clientRecover = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 5,
+        });
+
+        await clientRecover.withSession(() => clientRecover.api.getMe());
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(stateRecover.logoutCount).toBe(2);
+
+        const explicitLogout1 = clientRecover.logout();
+        const explicitLogout2 = clientRecover.logout();
+        idleLogoutGateRecover.resolve(jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 }));
+        await Promise.all([explicitLogout1, explicitLogout2]);
+
+        // Both concurrent explicit logout() callers share a single retry (logout #3).
+        expect(stateRecover.logoutCount).toBe(3);
+        expect(stateRecover.activeTokens.size).toBe(0);
+        expect(stateRecover.revokedTokens.has('token-2')).toBe(true);
+
+        // Case 2: retry also fails with 500 -> rejects cleanly without looping.
+        const stateFail = createMockFetchState();
+        const idleLogoutGateFail = createDeferred<Response>();
+
+        installMattermostFetch(stateFail, {
+            onLogout: (logoutNumber, token) => {
+                if (logoutNumber === 1) {
+                    stateFail.activeTokens.delete(token);
+                    stateFail.revokedTokens.add(token);
+                    return jsonResponse({ status: 'OK' }, { status: 200 });
+                }
+                if (logoutNumber === 2) {
+                    return idleLogoutGateFail.promise;
+                }
+                return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+            },
+        });
+
+        const clientFail = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 5,
+        });
+
+        await clientFail.withSession(() => clientFail.api.getMe());
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(stateFail.logoutCount).toBe(2);
+
+        const failingLogout = clientFail.logout();
+        idleLogoutGateFail.resolve(jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 }));
+        await expect(failingLogout).rejects.toMatchObject({ status_code: 500 });
+        expect(stateFail.logoutCount).toBe(3);
+        expect(stateFail.activeTokens.has('token-2')).toBe(true);
+    });
+
+    it('bounds logout request timeout to the caller-supplied customTimeoutMs', async () => {
+        const state = createMockFetchState();
+        let aborted = false;
+
+        installMattermostFetch(state, {
+            onLogout: logoutNumber => {
+                if (logoutNumber === 2) {
+                    return new Promise<Response>(() => undefined);
+                }
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const baseFetch = globalThis.fetch;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn<typeof fetch>(async (input, init) => {
+                const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+                if (url.pathname === '/api/v4/users/logout' && state.logoutCount + 1 === 2) {
+                    init?.signal?.addEventListener('abort', () => {
+                        aborted = true;
+                    });
+                }
+                return baseFetch(input, init);
+            }),
+        );
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+            logoutTimeoutMs: 5_000,
+        });
+
+        await client.withSession(() => client.api.getMe());
+        const startedAt = Date.now();
+        await expect(client.logout(30)).rejects.toThrow('Mattermost logout timed out.');
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(aborted).toBe(true);
+        expect(elapsedMs).toBeLessThan(1_000);
+    });
+
+    it('skips logout retry when customTimeoutMs budget expires during an in-flight idle logout', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const state = createMockFetchState();
+        const idleLogoutGate = createDeferred<Response>();
+
+        installMattermostFetch(state, {
+            onLogout: logoutNumber => {
+                if (logoutNumber === 2) {
+                    return idleLogoutGate.promise;
+                }
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 5,
+        });
+
+        await client.withSession(() => client.api.getMe());
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(state.logoutCount).toBe(2);
+
+        const logoutPromise = client.logout(20);
+        const assertion = expect(logoutPromise).rejects.toThrow('Mattermost logout timed out.');
+        await vi.advanceTimersByTimeAsync(25);
+        idleLogoutGate.resolve(jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 }));
+        await assertion;
+
+        // Budget was already spent during logout #2, so retry #3 must not start.
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.has('token-2')).toBe(true);
     });
 });
