@@ -27,7 +27,7 @@ function textOf(toolResult: CallToolResult): string {
     return toolResult.content?.find(content => content.type === 'text')?.text ?? '';
 }
 
-async function createChannelWithPosts(postCount: number): Promise<ChannelFixture> {
+async function createChannelWithPosts(postCount: number, userId: string): Promise<ChannelFixture> {
     const adminClient = await MattermostClient.create({
         url: getMattermostUrl(),
         auth: { token: getAdminAccessToken() },
@@ -56,9 +56,8 @@ async function createChannelWithPosts(postCount: number): Promise<ChannelFixture
         display_name: `Integration Channel ${suffix}`,
         type: 'O',
     });
-    const user = await adminClient.api.getUserByUsername('general');
-    await adminClient.api.addToTeam(team.id, user.id);
-    await adminClient.api.addToChannel(user.id, channel.id);
+    await adminClient.api.addToTeam(team.id, userId);
+    await adminClient.api.addToChannel(userId, channel.id);
     for (let index = 0; index < postCount; index++) {
         await adminClient.api.createPost({ channel_id: channel.id, message: `Integration post ${suffix} ${index}` });
     }
@@ -71,7 +70,7 @@ describe(
         client => new ReadChannelTool(client),
         context => {
             it('should return recent posts in a Mattermost channel', async () => {
-                const fixture = await createChannelWithPosts(1);
+                const fixture = await createChannelWithPosts(1, context.user.id);
                 try {
                     const toolResult = await context.mcpClient.callTool({
                         name: 'read_channel',
@@ -91,7 +90,7 @@ describe(
             });
 
             it('should include thread metadata when fetch_threads is true', async () => {
-                const fixture = await createChannelWithPosts(0);
+                const fixture = await createChannelWithPosts(0, context.user.id);
                 try {
                     const root = await fixture.adminClient.api.createPost({
                         channel_id: fixture.channelId,
@@ -134,7 +133,7 @@ describe(
             });
 
             it('should page through channel posts with page and per_page', async () => {
-                const fixture = await createChannelWithPosts(5);
+                const fixture = await createChannelWithPosts(5, context.user.id);
                 try {
                     const firstPage = await context.mcpClient.callTool({
                         name: 'read_channel',
@@ -164,7 +163,7 @@ describe(
             });
 
             it('should identify the channel by channel_name and team_name', () =>
-                withNameFixture(async ({ team, channel, adminClient }) => {
+                withNameFixture(context.user, async ({ team, channel, adminClient }) => {
                     const post = await adminClient.api.createPost({
                         channel_id: channel.id,
                         message: 'Integration post by name',

@@ -16,7 +16,7 @@ describe('mattermost authentication', async () => {
     });
     it('should throw an error when the password is invalid', async () => {
         await expect(
-            MattermostClient.create({ url: getMattermostUrl(), auth: { username: 'general', password: 'invalid' } }),
+            MattermostClient.create({ url: getMattermostUrl(), auth: { username: 'admin', password: 'invalid' } }),
         ).rejects.toSatisfy(e => assertServerErrorId(e, 'api.user.login.invalid_credentials_email_username'));
     });
 });

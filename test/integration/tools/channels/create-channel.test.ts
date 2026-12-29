@@ -37,8 +37,7 @@ describe(
                 } satisfies Team);
 
                 try {
-                    const user = await client.api.getUserByUsername('general');
-                    await client.api.addToTeam(team.id, user.id);
+                    await client.api.addToTeam(team.id, context.user.id);
                     const input = {
                         team_id: team.id,
                         name: `integration-channel-${suffix}`,
@@ -60,7 +59,7 @@ describe(
             });
 
             it('should identify the team by team_name', () =>
-                withNameFixture(async ({ team, adminClient }) => {
+                withNameFixture(context.user, async ({ team, adminClient }) => {
                     const name = `integration-by-name-${Date.now().toString(36)}`;
                     const toolResult = await context.mcpClient.callTool({
                         name: 'create_channel',

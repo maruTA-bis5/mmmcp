@@ -53,8 +53,7 @@ describe(
                     group_constrained: false,
                 } satisfies Team);
                 try {
-                    const user = await adminClient.api.getUserByUsername('general');
-                    await adminClient.api.addToTeam(team.id, user.id);
+                    await adminClient.api.addToTeam(team.id, context.user.id);
                     const firstChannel = await adminClient.api.createChannel({
                         team_id: team.id,
                         name: `integration-search-a-${suffix}`,
@@ -67,8 +66,8 @@ describe(
                         display_name: `Integration Search B ${suffix}`,
                         type: 'O',
                     });
-                    await adminClient.api.addToChannel(user.id, firstChannel.id);
-                    await adminClient.api.addToChannel(user.id, secondChannel.id);
+                    await adminClient.api.addToChannel(context.user.id, firstChannel.id);
+                    await adminClient.api.addToChannel(context.user.id, secondChannel.id);
                     const posts = [
                         await context.mattermostClient.api.createPost({
                             channel_id: firstChannel.id,
@@ -108,7 +107,7 @@ describe(
                         expect(output.posts.find(result => result.postId === post.id)).toEqual({
                             postId: post.id,
                             channelId: post.channel_id,
-                            username: 'general',
+                            username: context.user.username,
                             message: post.message,
                             createAt: post.create_at,
                         });
@@ -240,7 +239,7 @@ describe(
             });
 
             it('should identify the team by team_name', () =>
-                withNameFixture(async ({ team, channel, adminClient }) => {
+                withNameFixture(context.user, async ({ team, channel, adminClient }) => {
                     const term = `byname${Date.now().toString(36)}`;
                     const post = await adminClient.api.createPost({ channel_id: channel.id, message: term });
                     const toolResult = await context.mcpClient.callTool({

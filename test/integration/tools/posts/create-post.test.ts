@@ -37,8 +37,7 @@ describe(
                 } satisfies Team);
 
                 try {
-                    const user = await client.api.getUserByUsername('general');
-                    await client.api.addToTeam(team.id, user.id);
+                    await client.api.addToTeam(team.id, context.user.id);
                     const channel = await client.api.createChannel({
                         team_id: team.id,
                         name: `integration-channel-${suffix}`,
@@ -67,7 +66,7 @@ describe(
             });
 
             it('should identify the channel by channel_name and team_name', () =>
-                withNameFixture(async ({ team, channel, adminClient }) => {
+                withNameFixture(context.user, async ({ team, channel, adminClient }) => {
                     const message = `Integration post by name ${Date.now().toString(36)}`;
                     const toolResult = await context.mcpClient.callTool({
                         name: 'create_post',

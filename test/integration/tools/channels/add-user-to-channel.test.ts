@@ -72,7 +72,7 @@ describe(
             });
 
             it('should add a user identified by username to a channel identified by names', () =>
-                withNameFixture(async ({ team, channel, adminClient }) => {
+                withNameFixture(context.user, async ({ team, channel, adminClient }) => {
                     const username = `addname-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
                     const target = await adminClient.api.createUser(
                         newUserProfile(username, `${username}@example.com`),

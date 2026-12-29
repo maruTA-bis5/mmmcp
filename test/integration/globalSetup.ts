@@ -29,25 +29,13 @@ export async function setup(project: TestProject): Promise<void> {
     const adminToken = await adminClient.createUserAccessToken(adminUser.id, 'admin-access-token');
     const adminAccessToken = adminToken.token ?? 'invalid';
 
-    let generalUser = newUserProfile('general', 'general@example.com');
-    generalUser = await adminClient.createUser(generalUser, '', '');
-    await adminClient.updateUserRoles(generalUser.id, 'system_user system_user_access_token system_post_all');
-    const userClient = getClient('');
-    await userClient.login('general', 'general-password');
-
-    const userToken = await userClient.createUserAccessToken(generalUser.id, 'general-access-token');
-    const userAccessToken = userToken.token ?? 'invalid';
-
     await adminClient.logout();
-    await userClient.logout();
 
     // verify
     await getClient(adminAccessToken).getMe();
-    await getClient(userAccessToken).getMe();
 
     // share to each test
     project.provide('adminAccessToken', adminAccessToken);
-    project.provide('userAccessToken', userAccessToken);
     project.provide('mattermostUrl', mattermostUrl);
 
     console.log('Docker compose up completed.');
@@ -56,7 +44,6 @@ export async function setup(project: TestProject): Promise<void> {
 declare module 'vitest' {
     export interface ProvidedContext {
         adminAccessToken: string;
-        userAccessToken: string;
         mattermostUrl: string;
     }
 }
