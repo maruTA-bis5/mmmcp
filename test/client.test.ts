@@ -1025,4 +1025,289 @@ describe('MattermostClient session management', () => {
         expect(state.logoutCount).toBe(3);
         expect(state.activeTokens.size).toBe(0);
     });
+
+    it.each([{ firstToFinish: 'api' as const }, { firstToFinish: 'file' as const }])(
+        'keeps shared session open across concurrent late 401 retries until both finish ($firstToFinish finishes first)',
+        async ({ firstToFinish }) => {
+            const state = createMockFetchState();
+            const api401Gate = createDeferred<Response>();
+            const file401Gate = createDeferred<Response>();
+            const secondRetryGate = createDeferred<Response>();
+            const firstRetryDone = createDeferred<void>();
+            let meCalls = 0;
+            let fileCalls = 0;
+
+            installMattermostFetch(state, {
+                onRequest: (pathname, token) => {
+                    if (pathname === '/api/v4/users/me') {
+                        meCalls += 1;
+                        if (meCalls === 1) {
+                            return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                        }
+                        if (meCalls === 2) {
+                            return api401Gate.promise;
+                        }
+                        if (firstToFinish === 'file') {
+                            return secondRetryGate.promise;
+                        }
+                    }
+                    if (pathname === '/api/v4/files/aaaaaaaaaaaaaaaaaaaaaaaaaa/info') {
+                        fileCalls += 1;
+                        if (fileCalls === 1) {
+                            return file401Gate.promise;
+                        }
+                        if (firstToFinish === 'api') {
+                            return secondRetryGate.promise;
+                        }
+                    }
+                    if (!state.activeTokens.has(token)) {
+                        return jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 });
+                    }
+                    return undefined;
+                },
+            });
+
+            const client = await MattermostClient.create({
+                url: BASE_URL,
+                auth: { username: USERNAME, password: PASSWORD },
+                sessionIdleTimeoutSeconds: 0,
+            });
+
+            let lateApiPromise!: Promise<{ username: string }>;
+            let lateFilePromise!: Promise<{ name: string }>;
+            await expect(
+                client.withSession(async () => {
+                    const failing = client.api.getMe();
+                    lateApiPromise = client.api.getMe();
+                    lateFilePromise = client.getFileInfo('aaaaaaaaaaaaaaaaaaaaaaaaaa');
+                    await failing;
+                }),
+            ).rejects.toMatchObject({ status_code: 500 });
+
+            expect(state.logoutCount).toBe(2);
+            expect(state.activeTokens.size).toBe(0);
+
+            // Both sibling requests receive 401 after withSession exited.
+            api401Gate.resolve(jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 }));
+            file401Gate.resolve(jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 }));
+
+            if (firstToFinish === 'api') {
+                await lateApiPromise.then(me => {
+                    expect(me.username).toBe(USERNAME);
+                    firstRetryDone.resolve();
+                });
+            } else {
+                await lateFilePromise.then(info => {
+                    expect(info.name).toBe('doc.txt');
+                    firstRetryDone.resolve();
+                });
+            }
+            await firstRetryDone.promise;
+
+            // Both retries share one re-login, and logout must NOT run while the second retry is still in flight.
+            expect(state.loginCount).toBe(3);
+            expect(state.logoutCount).toBe(2);
+            expect(state.activeTokens.size).toBe(1);
+
+            secondRetryGate.resolve(
+                firstToFinish === 'api'
+                    ? jsonResponse({ id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'doc.txt' }, { status: 200 })
+                    : jsonResponse({ id: 'user-1', username: USERNAME }, { status: 200 }),
+            );
+
+            const [me, file] = await Promise.all([lateApiPromise, lateFilePromise]);
+            expect(me.username).toBe(USERNAME);
+            expect(file.name).toBe('doc.txt');
+            expect(state.loginCount).toBe(3);
+            expect(state.logoutCount).toBe(3);
+            expect(state.activeTokens.size).toBe(0);
+        },
+    );
+
+    it('caps revocation retries per logout() call, rotates failed tokens, and drains all on recovery', async () => {
+        const state = createMockFetchState();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let failLogout = true;
+        let currentCallAttempts: string[] = [];
+
+        installMattermostFetch(state, {
+            onLogout: (_logoutNumber, token) => {
+                currentCallAttempts.push(token);
+                if (failLogout) {
+                    return jsonResponse({ message: 'Service unavailable', status_code: 500 }, { status: 500 });
+                }
+                if (!state.activeTokens.has(token)) {
+                    return jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 });
+                }
+                state.activeTokens.delete(token);
+                state.revokedTokens.add(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+
+        // Accumulate 7 unrevoked tokens (token-1 from startup + token-2..token-7 from runtime sessions).
+        for (let i = 0; i < 6; i += 1) {
+            currentCallAttempts = [];
+            await client.withSession(() => client.api.getMe());
+            expect(currentCallAttempts.length).toBeLessThanOrEqual(5);
+        }
+        expect(state.activeTokens.size).toBe(7);
+
+        // A single logout() call sends at most 5 requests.
+        currentCallAttempts = [];
+        await expect(client.logout()).rejects.toMatchObject({ status_code: 500 });
+        const firstBatch = [...currentCallAttempts];
+        expect(firstBatch).toHaveLength(5);
+
+        // A second logout() rotates failed tokens so all 7 are retried across two calls.
+        currentCallAttempts = [];
+        await expect(client.logout()).rejects.toMatchObject({ status_code: 500 });
+        const secondBatch = [...currentCallAttempts];
+        expect(secondBatch).toHaveLength(5);
+        const combined = new Set([...firstBatch, ...secondBatch]);
+        expect(combined.size).toBe(7);
+
+        // Once the server recovers, subsequent logout() calls drain all 7 retained tokens (5 + 2).
+        failLogout = false;
+        currentCallAttempts = [];
+        await client.logout();
+        expect(currentCallAttempts).toHaveLength(5);
+        expect(state.activeTokens.size).toBe(2);
+
+        currentCallAttempts = [];
+        await client.logout();
+        expect(currentCallAttempts).toHaveLength(2);
+        expect(state.activeTokens.size).toBe(0);
+        expect(state.revokedTokens.size).toBe(7);
+
+        // Queue is now empty, so logout() is a no-op.
+        currentCallAttempts = [];
+        await client.logout();
+        expect(currentCallAttempts).toHaveLength(0);
+    });
+
+    it('bounds total retained pending revocation tokens by evicting the oldest entries', async () => {
+        const state = createMockFetchState();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let failLogout = true;
+        let currentCallAttempts: string[] = [];
+
+        installMattermostFetch(state, {
+            onLogout: (_logoutNumber, token) => {
+                currentCallAttempts.push(token);
+                if (failLogout) {
+                    return jsonResponse({ message: 'Service unavailable', status_code: 500 }, { status: 500 });
+                }
+                state.activeTokens.delete(token);
+                state.revokedTokens.add(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+
+        for (let i = 0; i < 65; i += 1) {
+            currentCallAttempts = [];
+            await client.withSession(() => client.api.getMe());
+            expect(currentCallAttempts.length).toBeLessThanOrEqual(5);
+        }
+
+        // Drain on recovery and verify at most 64 tokens were retained (oldest evicted).
+        failLogout = false;
+        let drainedCount = 0;
+        for (let i = 0; i < 20; i += 1) {
+            currentCallAttempts = [];
+            await client.logout();
+            drainedCount += currentCallAttempts.length;
+            if (currentCallAttempts.length === 0) {
+                break;
+            }
+        }
+        expect(drainedCount).toBe(64);
+        expect(state.revokedTokens.size).toBe(64);
+    });
+
+    it.each([200, 401])('cancels logout response body for status %i before resolving', async status => {
+        const state = createMockFetchState();
+        const cancelGate = createDeferred<void>();
+        const cancelSpy = vi.fn(() => cancelGate.promise);
+        const body = new ReadableStream<Uint8Array>({
+            start() {
+                // Keep stream open until explicitly cancelled.
+            },
+            cancel: cancelSpy,
+        });
+
+        installMattermostFetch(state, {
+            onLogout: (logoutNumber, token) => {
+                if (logoutNumber === 2) {
+                    return new Response(body, { status });
+                }
+                state.activeTokens.delete(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+
+        await client.withSession(() => client.api.getMe());
+        let resolved = false;
+        const logoutPromise = client.logout().then(() => {
+            resolved = true;
+        });
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        expect(cancelSpy).toHaveBeenCalledOnce();
+        expect(resolved).toBe(false);
+
+        cancelGate.resolve();
+        await logoutPromise;
+        expect(resolved).toBe(true);
+    });
+
+    it.each([200, 401])('times out logout when status %i response body cancel stalls', async status => {
+        const state = createMockFetchState();
+        const cancelSpy = vi.fn(() => new Promise<void>(() => undefined));
+        const body = new ReadableStream<Uint8Array>({
+            start() {
+                // Keep stream open until explicitly cancelled.
+            },
+            cancel: cancelSpy,
+        });
+
+        installMattermostFetch(state, {
+            onLogout: (logoutNumber, token) => {
+                if (logoutNumber === 2) {
+                    return new Response(body, { status });
+                }
+                state.activeTokens.delete(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+            logoutTimeoutMs: 30,
+        });
+
+        await client.withSession(() => client.api.getMe());
+        await expect(client.logout()).rejects.toThrow('Mattermost logout timed out.');
+        expect(cancelSpy).toHaveBeenCalledOnce();
+    });
 });

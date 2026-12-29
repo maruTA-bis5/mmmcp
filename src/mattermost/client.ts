@@ -11,6 +11,9 @@ import {
     type TokenMattermostClientOptions,
 } from './types.js';
 
+const MAX_REVOCATION_BATCH_SIZE = 5;
+const MAX_PENDING_REVOCATION_TOKENS = 64;
+
 interface PasswordSessionConfig {
     username: string;
     password: string;
@@ -88,7 +91,7 @@ export class MattermostClient {
             passwordSession === undefined ? 0 : passwordSession.sessionIdleTimeoutSeconds * 1000;
         this.logoutTimeoutMs = passwordSession?.logoutTimeoutMs ?? DEFAULT_LOGOUT_TIMEOUT_MS;
         if (passwordSession?.pendingRevocationToken) {
-            this.pendingRevocationTokens.add(passwordSession.pendingRevocationToken);
+            this.enqueueRevocationToken(passwordSession.pendingRevocationToken);
         }
         this.serverVersion = passwordSession?.serverVersion ?? serverVersion ?? client.serverVersion;
         this.api = this.credentials === undefined ? client : this.createApiProxy(client);
@@ -276,15 +279,7 @@ export class MattermostClient {
                         if (!isUnauthorizedError(error)) {
                             throw error;
                         }
-                        const refreshed = await this.reloginIfNeeded(generation, requestLogoutEpoch);
-                        if (!refreshed) {
-                            throw error;
-                        }
-                        try {
-                            return await invoke();
-                        } finally {
-                            await this.releaseSessionIfIdle();
-                        }
+                        return this.retryAfterUnauthorized(error, generation, requestLogoutEpoch, invoke);
                     });
                 };
             },
@@ -304,13 +299,28 @@ export class MattermostClient {
             if (!isUnauthorizedError(error)) {
                 throw error;
             }
-            const refreshed = await this.reloginIfNeeded(generation, requestLogoutEpoch);
+            return this.retryAfterUnauthorized(error, generation, requestLogoutEpoch, operation);
+        }
+    }
+
+    private async retryAfterUnauthorized<T>(
+        error: unknown,
+        generation: number,
+        requestLogoutEpoch: number,
+        operation: () => T | Promise<T>,
+    ): Promise<T> {
+        this.activeOperations += 1;
+        this.clearIdleLogoutTimer();
+        let refreshed = false;
+        try {
+            refreshed = await this.reloginIfNeeded(generation, requestLogoutEpoch);
             if (!refreshed) {
                 throw error;
             }
-            try {
-                return await operation();
-            } finally {
+            return await operation();
+        } finally {
+            this.activeOperations -= 1;
+            if (refreshed || this.hasActiveSession) {
                 await this.releaseSessionIfIdle();
             }
         }
@@ -431,7 +441,7 @@ export class MattermostClient {
         const run = async (): Promise<void> => {
             const activeToken = this.token || this.client.getToken();
             if (activeToken) {
-                this.pendingRevocationTokens.add(activeToken);
+                this.enqueueRevocationToken(activeToken);
             }
             this.hasActiveSession = false;
             this.token = '';
@@ -441,7 +451,18 @@ export class MattermostClient {
                 return;
             }
 
-            const tokensToRevoke = [...this.pendingRevocationTokens];
+            const tokensToRevoke: string[] = [];
+            if (activeToken && this.pendingRevocationTokens.has(activeToken)) {
+                tokensToRevoke.push(activeToken);
+            }
+            for (const token of this.pendingRevocationTokens) {
+                if (tokensToRevoke.length >= MAX_REVOCATION_BATCH_SIZE) {
+                    break;
+                }
+                if (token !== activeToken) {
+                    tokensToRevoke.push(token);
+                }
+            }
             const results = await Promise.allSettled(
                 tokensToRevoke.map(async token => {
                     try {
@@ -451,6 +472,10 @@ export class MattermostClient {
                         if (isUnauthorizedError(error)) {
                             this.pendingRevocationTokens.delete(token);
                             return;
+                        }
+                        if (this.pendingRevocationTokens.has(token)) {
+                            this.pendingRevocationTokens.delete(token);
+                            this.pendingRevocationTokens.add(token);
                         }
                         throw error;
                     }
@@ -474,6 +499,21 @@ export class MattermostClient {
                 this.logoutPromise = undefined;
             }
         }
+    }
+
+    private enqueueRevocationToken(token: string): void {
+        if (this.pendingRevocationTokens.has(token)) {
+            this.pendingRevocationTokens.delete(token);
+        } else {
+            while (this.pendingRevocationTokens.size >= MAX_PENDING_REVOCATION_TOKENS) {
+                const oldestToken = this.pendingRevocationTokens.values().next().value;
+                if (oldestToken === undefined) {
+                    break;
+                }
+                this.pendingRevocationTokens.delete(oldestToken);
+            }
+        }
+        this.pendingRevocationTokens.add(token);
     }
 
     private scheduleIdleLogout(): void {
@@ -549,6 +589,7 @@ async function sendLogoutRequest(client: Client4, token: string, timeoutMs: numb
         if (!response.ok && response.status !== 401) {
             await throwMattermostResponseError(response, 'Mattermost logout failed');
         }
+        await response.body?.cancel();
     })();
 
     try {

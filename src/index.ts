@@ -36,6 +36,7 @@ try {
 
 const resolvedClient = client;
 if (resolvedClient !== undefined && !shutdownController.isShuttingDown()) {
+    shutdownController.onServerStarting();
     handle = serveStdio(() => createServer(resolvedClient, config), {
         onerror: error => {
             console.error('MCP stdio server error.', error);

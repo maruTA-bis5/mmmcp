@@ -9,8 +9,10 @@ export interface ClosableServerHandle {
 }
 
 export interface ShutdownStdinTarget {
-    on(event: 'end' | 'close', listener: () => void): unknown;
-    off(event: 'end' | 'close', listener: () => void): unknown;
+    readonly readableEnded?: boolean;
+    readonly destroyed?: boolean;
+    on(event: 'end' | 'close' | 'readable', listener: () => void): unknown;
+    off(event: 'end' | 'close' | 'readable', listener: () => void): unknown;
 }
 
 export interface ShutdownProcessTarget {
@@ -36,6 +38,7 @@ export interface ShutdownOptions {
 
 export interface ShutdownController {
     install(): void;
+    onServerStarting(): void;
     dispose(): void;
     isShuttingDown(): boolean;
     shutdown(exitCode: number): Promise<void>;
@@ -56,6 +59,7 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
     const processTarget: ShutdownProcessTarget = options.processTarget ?? process;
 
     let installed = false;
+    let stdinReadableAttached = false;
     let shutdownPromise: Promise<void> | undefined;
 
     const onSigint = () => {
@@ -81,6 +85,18 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
     const onStdinClose = () => {
         void shutdown(0);
     };
+    const onStdinReadable = () => {
+        // Intentionally do not call read(): listening to 'readable' makes Node observe
+        // EOF on a paused OS pipe while buffering early inbound bytes for serveStdio().
+    };
+
+    const onServerStarting = (): void => {
+        if (!stdinReadableAttached) {
+            return;
+        }
+        stdinReadableAttached = false;
+        stdin.off('readable', onStdinReadable);
+    };
 
     const install = (): void => {
         if (installed) {
@@ -94,6 +110,12 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
         processTarget.on('unhandledRejection', onUnhandledRejection);
         stdin.on('end', onStdinEnd);
         stdin.on('close', onStdinClose);
+        if (stdin.readableEnded || stdin.destroyed) {
+            void shutdown(0);
+            return;
+        }
+        stdin.on('readable', onStdinReadable);
+        stdinReadableAttached = true;
     };
 
     const dispose = (): void => {
@@ -101,6 +123,7 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
             return;
         }
         installed = false;
+        onServerStarting();
         processTarget.off('SIGINT', onSigint);
         processTarget.off('SIGTERM', onSigterm);
         processTarget.off('SIGHUP', onSighup);
@@ -159,6 +182,7 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
 
     return {
         install,
+        onServerStarting,
         dispose,
         isShuttingDown,
         shutdown,
