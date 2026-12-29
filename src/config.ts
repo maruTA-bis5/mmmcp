@@ -1,4 +1,10 @@
-import type { MattermostAuth } from './mattermost/types.js';
+import {
+    DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
+    MAX_SESSION_IDLE_TIMEOUT_SECONDS,
+    type MattermostAuth,
+} from './mattermost/types.js';
+
+export { DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS, MAX_SESSION_IDLE_TIMEOUT_SECONDS };
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -9,9 +15,11 @@ export interface Config {
     };
     readonly: boolean;
     logLevel: LogLevel;
+    sessionIdleTimeoutSeconds: number;
 }
 
 const LOG_LEVELS = new Set<LogLevel>(['debug', 'info', 'warn', 'error']);
+const NON_NEGATIVE_INTEGER_PATTERN = /^\d+$/;
 
 export function parseConfig(
     args: readonly string[] = process.argv.slice(2),
@@ -20,6 +28,7 @@ export function parseConfig(
     let url: string | undefined;
     let readonly = false;
     let logLevel: LogLevel = 'info';
+    let sessionIdleTimeoutSeconds = DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS;
 
     for (let index = 0; index < args.length; index += 1) {
         const argument = args[index];
@@ -29,7 +38,7 @@ export function parseConfig(
             continue;
         }
 
-        if (argument === '--url' || argument === '--log-level') {
+        if (argument === '--url' || argument === '--log-level' || argument === '--session-idle-timeout') {
             const value = args[index + 1];
             if (value === undefined || value.startsWith('--')) {
                 throw new ConfigurationError(`Option ${argument} requires a value.`);
@@ -38,10 +47,14 @@ export function parseConfig(
 
             if (argument === '--url') {
                 url = value;
-            } else if (LOG_LEVELS.has(value as LogLevel)) {
-                logLevel = value as LogLevel;
+            } else if (argument === '--log-level') {
+                if (LOG_LEVELS.has(value as LogLevel)) {
+                    logLevel = value as LogLevel;
+                } else {
+                    throw new ConfigurationError(`Invalid log level "${value}". Use debug, info, warn, or error.`);
+                }
             } else {
-                throw new ConfigurationError(`Invalid log level "${value}". Use debug, info, warn, or error.`);
+                sessionIdleTimeoutSeconds = parseSessionIdleTimeoutSeconds(value);
             }
             continue;
         }
@@ -84,7 +97,25 @@ export function parseConfig(
         },
         readonly,
         logLevel,
+        sessionIdleTimeoutSeconds,
     };
+}
+
+function parseSessionIdleTimeoutSeconds(value: string): number {
+    if (!NON_NEGATIVE_INTEGER_PATTERN.test(value)) {
+        throw new ConfigurationError(
+            `Invalid session idle timeout "${value}". Use an integer between 0 and ${MAX_SESSION_IDLE_TIMEOUT_SECONDS}.`,
+        );
+    }
+
+    const parsed = Number.parseInt(value, 10);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_SESSION_IDLE_TIMEOUT_SECONDS) {
+        throw new ConfigurationError(
+            `Invalid session idle timeout "${value}". Use an integer between 0 and ${MAX_SESSION_IDLE_TIMEOUT_SECONDS}.`,
+        );
+    }
+
+    return parsed;
 }
 
 export class ConfigurationError extends Error {

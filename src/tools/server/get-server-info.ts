@@ -21,6 +21,7 @@ export class GetServerInfoTool extends Tool<
             description: 'Get Mattermost server information including URL and version.',
             inputSchema: z.strictObject({}),
             outputSchema: GetServerInfoOutputSchema,
+            requiresSession: false,
             handler: getServerInfo,
         });
     }
