@@ -217,7 +217,7 @@ Build output is written to `dist/`.
 | Command | Description |
 | --- | --- |
 | `npm run typecheck` | Runs TypeScript type checking. |
-| `npm run lint` | Runs ESLint. |
+| `npm run lint` | Runs Biome lint and format checks. |
 | `npm test` | Runs unit tests. |
 | `npm run test:integration` | Runs Mattermost integration tests. |
 | `npm run build` | Creates a production build. |
