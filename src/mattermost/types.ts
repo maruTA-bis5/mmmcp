@@ -47,6 +47,7 @@ export interface MattermostClientOptions {
     url: string;
     auth: MattermostAuth;
     sessionIdleTimeoutSeconds?: number;
+    logoutTimeoutMs?: number;
 }
 
 export type MattermostAuth = { token: string } | { username: string; password: string };

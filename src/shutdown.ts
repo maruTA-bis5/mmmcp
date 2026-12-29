@@ -9,14 +9,14 @@ export interface ClosableServerHandle {
 }
 
 export interface ShutdownStdinTarget {
-    once(event: 'end' | 'close', listener: () => void): unknown;
+    on(event: 'end' | 'close', listener: () => void): unknown;
     off(event: 'end' | 'close', listener: () => void): unknown;
 }
 
 export interface ShutdownProcessTarget {
-    once(event: 'SIGINT' | 'SIGTERM' | 'SIGHUP', listener: () => void): unknown;
-    once(event: 'uncaughtException', listener: (error: Error) => void): unknown;
-    once(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+    on(event: 'SIGINT' | 'SIGTERM' | 'SIGHUP', listener: () => void): unknown;
+    on(event: 'uncaughtException', listener: (error: Error) => void): unknown;
+    on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
     off(event: 'SIGINT' | 'SIGTERM' | 'SIGHUP', listener: () => void): unknown;
     off(event: 'uncaughtException', listener: (error: Error) => void): unknown;
     off(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
@@ -24,23 +24,28 @@ export interface ShutdownProcessTarget {
 }
 
 export interface ShutdownOptions {
-    client: ShutdownClient;
-    getHandle?: () => ClosableServerHandle | undefined;
-    logoutTimeoutMs?: number;
-    stdin?: ShutdownStdinTarget;
-    processTarget?: ShutdownProcessTarget;
-    onError?: (message: string, error: unknown) => void;
+    client?: ShutdownClient | undefined;
+    getClient?: (() => ShutdownClient | undefined) | undefined;
+    waitForClient?: (() => Promise<ShutdownClient | undefined>) | undefined;
+    getHandle?: (() => ClosableServerHandle | undefined) | undefined;
+    logoutTimeoutMs?: number | undefined;
+    stdin?: ShutdownStdinTarget | undefined;
+    processTarget?: ShutdownProcessTarget | undefined;
+    onError?: ((message: string, error: unknown) => void) | undefined;
 }
 
 export interface ShutdownController {
     install(): void;
     dispose(): void;
+    isShuttingDown(): boolean;
     shutdown(exitCode: number): Promise<void>;
 }
 
 export function createShutdownController(options: ShutdownOptions): ShutdownController {
     const {
         client,
+        getClient,
+        waitForClient,
         getHandle,
         logoutTimeoutMs = DEFAULT_LOGOUT_TIMEOUT_MS,
         onError = (message: string, error: unknown) => {
@@ -82,13 +87,13 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
             return;
         }
         installed = true;
-        processTarget.once('SIGINT', onSigint);
-        processTarget.once('SIGTERM', onSigterm);
-        processTarget.once('SIGHUP', onSighup);
-        processTarget.once('uncaughtException', onUncaughtException);
-        processTarget.once('unhandledRejection', onUnhandledRejection);
-        stdin.once('end', onStdinEnd);
-        stdin.once('close', onStdinClose);
+        processTarget.on('SIGINT', onSigint);
+        processTarget.on('SIGTERM', onSigterm);
+        processTarget.on('SIGHUP', onSighup);
+        processTarget.on('uncaughtException', onUncaughtException);
+        processTarget.on('unhandledRejection', onUnhandledRejection);
+        stdin.on('end', onStdinEnd);
+        stdin.on('close', onStdinClose);
     };
 
     const dispose = (): void => {
@@ -105,28 +110,46 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
         stdin.off('close', onStdinClose);
     };
 
+    const isShuttingDown = (): boolean => shutdownPromise !== undefined;
+
     const shutdown = (exitCode: number): Promise<void> => {
         if (shutdownPromise !== undefined) {
             return shutdownPromise;
         }
 
         shutdownPromise = (async () => {
-            dispose();
-
-            const handle = getHandle?.();
-            if (handle !== undefined) {
-                try {
-                    await withTimeout(handle.close(), logoutTimeoutMs, 'MCP server close timed out.');
-                } catch (error: unknown) {
-                    onError('Failed to close MCP server.', error);
-                }
-            }
-
             try {
-                await withTimeout(client.logout(), logoutTimeoutMs, 'Mattermost logout timed out.');
-            } catch (error: unknown) {
-                onError('Failed to log out from Mattermost.', error);
+                const handle = getHandle?.();
+                if (handle !== undefined) {
+                    try {
+                        await withTimeout(handle.close(), logoutTimeoutMs, 'MCP server close timed out.');
+                    } catch (error: unknown) {
+                        onError('Failed to close MCP server.', error);
+                    }
+                }
+
+                let resolvedClient = getClient?.() ?? client;
+                if (resolvedClient === undefined && waitForClient !== undefined) {
+                    try {
+                        resolvedClient = await withTimeout(
+                            waitForClient(),
+                            logoutTimeoutMs,
+                            'Mattermost client startup timed out.',
+                        );
+                    } catch (error: unknown) {
+                        onError('Failed to finish Mattermost client startup before shutdown.', error);
+                    }
+                }
+
+                if (resolvedClient !== undefined) {
+                    try {
+                        await withTimeout(resolvedClient.logout(), logoutTimeoutMs, 'Mattermost logout timed out.');
+                    } catch (error: unknown) {
+                        onError('Failed to log out from Mattermost.', error);
+                    }
+                }
             } finally {
+                dispose();
                 processTarget.exit(exitCode);
             }
         })();
@@ -137,6 +160,7 @@ export function createShutdownController(options: ShutdownOptions): ShutdownCont
     return {
         install,
         dispose,
+        isShuttingDown,
         shutdown,
     };
 }
@@ -157,5 +181,6 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
         if (timeoutId !== undefined) {
             clearTimeout(timeoutId);
         }
+        promise.catch(() => undefined);
     }
 }

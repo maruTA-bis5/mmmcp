@@ -8,20 +8,39 @@ import { createServer } from './server.js';
 import { createShutdownController } from './shutdown.js';
 
 const config = parseConfig();
-const client = await MattermostClient.create({
+let client: MattermostClient | undefined;
+let handle: StdioServerHandle | undefined;
+
+const startupClientPromise = MattermostClient.create({
     ...config.mattermost,
     sessionIdleTimeoutSeconds: config.sessionIdleTimeoutSeconds,
 });
 
-let handle: StdioServerHandle | undefined;
 const shutdownController = createShutdownController({
-    client,
+    getClient: () => client,
+    waitForClient: () => startupClientPromise,
     getHandle: () => handle,
 });
 shutdownController.install();
 
-handle = serveStdio(() => createServer(client, config), {
-    onerror: error => {
-        console.error('MCP stdio server error.', error);
-    },
-});
+try {
+    client = await startupClientPromise;
+} catch (error: unknown) {
+    if (shutdownController.isShuttingDown()) {
+        await shutdownController.shutdown(1);
+    } else {
+        shutdownController.dispose();
+        throw error;
+    }
+}
+
+const resolvedClient = client;
+if (resolvedClient !== undefined && !shutdownController.isShuttingDown()) {
+    handle = serveStdio(() => createServer(resolvedClient, config), {
+        onerror: error => {
+            console.error('MCP stdio server error.', error);
+        },
+    });
+} else if (shutdownController.isShuttingDown()) {
+    await shutdownController.shutdown(0);
+}

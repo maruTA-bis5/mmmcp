@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Client4, ClientError } from '@mattermost/client';
 
+import { DEFAULT_LOGOUT_TIMEOUT_MS } from '../shutdown.js';
 import {
     DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
     type FileInfo,
@@ -14,6 +15,8 @@ interface PasswordSessionConfig {
     username: string;
     password: string;
     sessionIdleTimeoutSeconds: number;
+    logoutTimeoutMs: number;
+    pendingRevocationToken?: string | undefined;
     serverVersion: string;
     client: Client4;
 }
@@ -25,8 +28,11 @@ export class MattermostClient {
     private readonly shouldLogout: boolean;
     private readonly credentials: { username: string; password: string } | undefined;
     private readonly sessionIdleTimeoutMs: number;
+    private readonly logoutTimeoutMs: number;
+    private readonly pendingRevocationTokens = new Set<string>();
     private readonly sessionEpochStorage = new AsyncLocalStorage<number>();
     private token: string;
+    private userAgent: string | undefined;
     private serverVersion: string;
     private activeOperations = 0;
     private sessionGeneration = 0;
@@ -80,6 +86,10 @@ export class MattermostClient {
                 : { username: passwordSession.username, password: passwordSession.password };
         this.sessionIdleTimeoutMs =
             passwordSession === undefined ? 0 : passwordSession.sessionIdleTimeoutSeconds * 1000;
+        this.logoutTimeoutMs = passwordSession?.logoutTimeoutMs ?? DEFAULT_LOGOUT_TIMEOUT_MS;
+        if (passwordSession?.pendingRevocationToken) {
+            this.pendingRevocationTokens.add(passwordSession.pendingRevocationToken);
+        }
         this.serverVersion = passwordSession?.serverVersion ?? serverVersion ?? client.serverVersion;
         this.api = this.credentials === undefined ? client : this.createApiProxy(client);
     }
@@ -109,9 +119,11 @@ export class MattermostClient {
             );
         }
 
+        const logoutTimeoutMs = options.logoutTimeoutMs ?? DEFAULT_LOGOUT_TIMEOUT_MS;
         const client = new Client4();
         const cleanUrl = options.url.replace(/\/+$/, '');
         client.setUrl(cleanUrl);
+        client.setToken('');
         try {
             await client.login(options.auth.username, options.auth.password);
         } catch (error: unknown) {
@@ -129,11 +141,18 @@ export class MattermostClient {
             throw error;
         }
 
+        const startupToken = client.getToken();
+        if (!startupToken) {
+            throw new Error('Mattermost login did not return a session token.');
+        }
+
         const serverVersion = client.serverVersion;
+        let pendingRevocationToken: string | undefined;
         try {
-            await client.logout();
+            await sendLogoutRequest(client, startupToken, logoutTimeoutMs);
         } catch (error: unknown) {
             if (!isUnauthorizedError(error)) {
+                pendingRevocationToken = startupToken;
                 console.error('Failed to log out from Mattermost after startup credential check.', error);
             }
         } finally {
@@ -153,6 +172,8 @@ export class MattermostClient {
             username: options.auth.username,
             password: options.auth.password,
             sessionIdleTimeoutSeconds: timeoutSeconds,
+            logoutTimeoutMs,
+            pendingRevocationToken,
             serverVersion,
             client,
         });
@@ -175,15 +196,7 @@ export class MattermostClient {
             return await this.sessionEpochStorage.run(startLogoutEpoch, operation);
         } finally {
             this.activeOperations -= 1;
-            if (this.activeOperations === 0) {
-                if (this.sessionIdleTimeoutMs === 0) {
-                    await this.performLogout().catch((error: unknown) => {
-                        console.error('Failed to log out from Mattermost.', error);
-                    });
-                } else {
-                    this.scheduleIdleLogout();
-                }
-            }
+            await this.releaseSessionIfIdle();
         }
     }
 
@@ -191,7 +204,7 @@ export class MattermostClient {
         this.clearIdleLogoutTimer();
         if (this.credentials === undefined) {
             if (this.shouldLogout) {
-                await this.client.logout();
+                await this.performLogout();
             }
             return;
         }
@@ -237,6 +250,7 @@ export class MattermostClient {
     }
 
     setUserAgent(userAgent: string): void {
+        this.userAgent = userAgent;
         this.client.setUserAgent(userAgent);
     }
 
@@ -266,7 +280,11 @@ export class MattermostClient {
                         if (!refreshed) {
                             throw error;
                         }
-                        return await invoke();
+                        try {
+                            return await invoke();
+                        } finally {
+                            await this.releaseSessionIfIdle();
+                        }
                     });
                 };
             },
@@ -290,7 +308,24 @@ export class MattermostClient {
             if (!refreshed) {
                 throw error;
             }
-            return await operation();
+            try {
+                return await operation();
+            } finally {
+                await this.releaseSessionIfIdle();
+            }
+        }
+    }
+
+    private async releaseSessionIfIdle(): Promise<void> {
+        if (this.activeOperations !== 0) {
+            return;
+        }
+        if (this.sessionIdleTimeoutMs === 0) {
+            await this.performLogout().catch((error: unknown) => {
+                console.error('Failed to log out from Mattermost.', error);
+            });
+        } else {
+            this.scheduleIdleLogout();
         }
     }
 
@@ -372,8 +407,15 @@ export class MattermostClient {
         if (this.credentials === undefined) {
             return;
         }
+        this.hasActiveSession = false;
+        this.token = '';
+        this.client.setToken('');
         await this.client.login(this.credentials.username, this.credentials.password);
-        this.token = this.client.getToken();
+        const token = this.client.getToken();
+        if (!token) {
+            throw new Error('Mattermost login did not return a session token.');
+        }
+        this.token = token;
         if (this.client.serverVersion) {
             this.serverVersion = this.client.serverVersion;
         }
@@ -387,20 +429,39 @@ export class MattermostClient {
         }
 
         const run = async (): Promise<void> => {
-            if (!this.hasActiveSession && this.token === '' && !this.client.getToken()) {
+            const activeToken = this.token || this.client.getToken();
+            if (activeToken) {
+                this.pendingRevocationTokens.add(activeToken);
+            }
+            this.hasActiveSession = false;
+            this.token = '';
+            this.client.setToken('');
+
+            if (this.pendingRevocationTokens.size === 0) {
                 return;
             }
-            try {
-                await this.client.logout();
-            } catch (error: unknown) {
-                if (isUnauthorizedError(error)) {
-                    return;
-                }
-                throw error;
-            } finally {
-                this.hasActiveSession = false;
-                this.token = '';
-                this.client.setToken('');
+
+            const tokensToRevoke = [...this.pendingRevocationTokens];
+            const results = await Promise.allSettled(
+                tokensToRevoke.map(async token => {
+                    try {
+                        await sendLogoutRequest(this.client, token, this.logoutTimeoutMs, this.userAgent);
+                        this.pendingRevocationTokens.delete(token);
+                    } catch (error: unknown) {
+                        if (isUnauthorizedError(error)) {
+                            this.pendingRevocationTokens.delete(token);
+                            return;
+                        }
+                        throw error;
+                    }
+                }),
+            );
+
+            const firstRejected = results.find(
+                (result): result is PromiseRejectedResult => result.status === 'rejected',
+            );
+            if (firstRejected !== undefined) {
+                throw firstRejected.reason;
             }
         };
 
@@ -417,7 +478,7 @@ export class MattermostClient {
 
     private scheduleIdleLogout(): void {
         this.clearIdleLogoutTimer();
-        if (!this.hasActiveSession && this.token === '') {
+        if (!this.hasActiveSession && this.token === '' && this.pendingRevocationTokens.size === 0) {
             return;
         }
         const timer = setTimeout(() => {
@@ -457,6 +518,47 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
         value !== null &&
         typeof (value as { then?: unknown }).then === 'function'
     );
+}
+
+async function sendLogoutRequest(client: Client4, token: string, timeoutMs: number, userAgent?: string): Promise<void> {
+    const controller = new AbortController();
+    const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+        'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (userAgent) {
+        headers['User-Agent'] = userAgent;
+    }
+
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutError = new Error('Mattermost logout timed out.');
+    const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+            controller.abort(timeoutError);
+            reject(timeoutError);
+        }, timeoutMs);
+        timeoutId.unref?.();
+    });
+
+    const requestPromise = (async () => {
+        const response = await fetch(`${client.getUsersRoute()}/logout`, {
+            method: 'POST',
+            headers,
+            signal: controller.signal,
+        });
+        if (!response.ok && response.status !== 401) {
+            await throwMattermostResponseError(response, 'Mattermost logout failed');
+        }
+    })();
+
+    try {
+        await Promise.race([requestPromise, timeoutPromise]);
+    } finally {
+        if (timeoutId !== undefined) {
+            clearTimeout(timeoutId);
+        }
+        requestPromise.catch(() => undefined);
+    }
 }
 
 async function throwMattermostResponseError(response: Response, message: string): Promise<never> {

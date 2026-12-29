@@ -741,4 +741,288 @@ describe('MattermostClient session management', () => {
         expect(state.loginCount).toBe(2);
         expect(state.activeTokens.size).toBe(0);
     });
+
+    it('times out stalled logout, aborts the request, unblocks subsequent tool calls, and retries revocation', async () => {
+        const state = createMockFetchState();
+        const revokedAttempts: Array<{ logoutNumber: number; token: string; userAgent: string | null }> = [];
+        let aborted = false;
+
+        installMattermostFetch(state, {
+            onLogout: (logoutNumber, token) => {
+                if (logoutNumber === 2) {
+                    return new Promise<Response>(() => undefined);
+                }
+                if (!state.activeTokens.has(token)) {
+                    return jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 });
+                }
+                state.activeTokens.delete(token);
+                state.revokedTokens.add(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const baseFetch = globalThis.fetch;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn<typeof fetch>(async (input, init) => {
+                const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+                if (url.pathname === '/api/v4/users/logout') {
+                    const headers = new Headers(init?.headers);
+                    const token = extractBearerToken(init);
+                    revokedAttempts.push({
+                        logoutNumber: state.logoutCount + 1,
+                        token,
+                        userAgent: headers.get('User-Agent'),
+                    });
+                    if (state.logoutCount + 1 === 2) {
+                        init?.signal?.addEventListener('abort', () => {
+                            aborted = true;
+                        });
+                    }
+                }
+                return baseFetch(input, init);
+            }),
+        );
+
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+            logoutTimeoutMs: 30,
+        });
+        client.setUserAgent('mmmcp-test/1.0');
+
+        // First call succeeds, but its logout stalls and times out after 30ms.
+        await client.withSession(() => client.api.getMe());
+        expect(aborted).toBe(true);
+        expect(errorSpy).toHaveBeenCalledWith('Failed to log out from Mattermost.', expect.any(Error));
+        expect(state.activeTokens.has('token-2')).toBe(true);
+        expect(revokedAttempts[1]).toMatchObject({ token: 'token-2', userAgent: 'mmmcp-test/1.0' });
+
+        // Subsequent tool call is not blocked and retries revoking token-2 along with token-3.
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(3);
+        expect(state.activeTokens.size).toBe(0);
+        expect(state.revokedTokens.has('token-2')).toBe(true);
+        expect(state.revokedTokens.has('token-3')).toBe(true);
+
+        // Once revoked, further logout() is a no-op.
+        const logoutCountAfter = state.logoutCount;
+        await client.logout();
+        expect(state.logoutCount).toBe(logoutCountAfter);
+    });
+
+    it('retains failed startup and runtime logout tokens until revoked or 401', async () => {
+        const state = createMockFetchState();
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const attemptedTokens: string[] = [];
+        let failStartupAndFirstRetry = true;
+
+        installMattermostFetch(state, {
+            onLogout: (_logoutNumber, token) => {
+                attemptedTokens.push(token);
+                if (token === 'token-1' && failStartupAndFirstRetry) {
+                    return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                }
+                if (token === 'token-2' && attemptedTokens.filter(t => t === 'token-2').length === 1) {
+                    return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                }
+                if (token === 'token-2') {
+                    // Simulate already-expired session on retry -> should stop retrying.
+                    state.activeTokens.delete(token);
+                    return jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 });
+                }
+                state.activeTokens.delete(token);
+                state.revokedTokens.add(token);
+                return jsonResponse({ status: 'OK' }, { status: 200 });
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+        expect(errorSpy).toHaveBeenCalledWith(
+            'Failed to log out from Mattermost after startup credential check.',
+            expect.anything(),
+        );
+        expect(state.activeTokens.has('token-1')).toBe(true);
+
+        // Open a runtime session (token-2); logout fails for both token-1 and token-2.
+        await client.withSession(() => client.api.getMe());
+        await expect(client.logout()).rejects.toMatchObject({ status_code: 500 });
+        expect(state.activeTokens.has('token-1')).toBe(true);
+        expect(state.activeTokens.has('token-2')).toBe(true);
+
+        // Retry logout: token-1 succeeds (200) and token-2 returns 401 (considered done).
+        failStartupAndFirstRetry = false;
+        await client.logout();
+        expect(state.revokedTokens.has('token-1')).toBe(true);
+        expect(state.activeTokens.size).toBe(0);
+
+        // No tokens remain pending, so logout() is now a no-op.
+        const attemptsBefore = attemptedTokens.length;
+        await client.logout();
+        expect(attemptedTokens.length).toBe(attemptsBefore);
+    });
+
+    it('rejects a login response without a Token header at startup and runtime', async () => {
+        const state = createMockFetchState();
+        installMattermostFetch(state, {
+            onLogin: loginNumber => {
+                if (loginNumber === 1) {
+                    return jsonResponse(
+                        { id: 'user-1', username: USERNAME },
+                        { status: 200, headers: { 'X-Version-Id': state.serverVersion } },
+                    );
+                }
+                if (loginNumber === 3) {
+                    return jsonResponse(
+                        { id: 'user-1', username: USERNAME },
+                        { status: 200, headers: { 'X-Version-Id': state.serverVersion } },
+                    );
+                }
+                const newToken = `token-${++state.nextTokenId}`;
+                state.activeTokens.add(newToken);
+                return jsonResponse(
+                    { id: 'user-1', username: USERNAME },
+                    { status: 200, headers: { Token: newToken, 'X-Version-Id': state.serverVersion } },
+                );
+            },
+        });
+
+        await expect(
+            MattermostClient.create({ url: BASE_URL, auth: { username: USERNAME, password: PASSWORD } }),
+        ).rejects.toThrow('Mattermost login did not return a session token.');
+        expect(state.logoutCount).toBe(0);
+
+        // Startup succeeds on login #2, then runtime login #3 omits Token header.
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 60,
+        });
+        await expect(client.withSession(() => client.api.getMe())).rejects.toThrow(
+            'Mattermost login did not return a session token.',
+        );
+        expect(state.logoutCount).toBe(1);
+
+        // Session was NOT marked active, so a subsequent call performs login #4.
+        await client.withSession(() => client.api.getMe());
+        expect(state.loginCount).toBe(4);
+        await client.logout();
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('releases a session re-opened by a late 401 retry after withSession exits (0s timeout)', async () => {
+        const state = createMockFetchState();
+        const delayed401Gate = createDeferred<Response>();
+        let meCalls = 0;
+
+        installMattermostFetch(state, {
+            onRequest: (pathname, token) => {
+                if (pathname === '/api/v4/users/me') {
+                    meCalls += 1;
+                    if (meCalls === 1) {
+                        return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                    }
+                    if (meCalls === 2) {
+                        return delayed401Gate.promise;
+                    }
+                }
+                if (!state.activeTokens.has(token)) {
+                    return jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 });
+                }
+                return undefined;
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 0,
+        });
+
+        let lateRequestPromise: Promise<unknown> | undefined;
+        await expect(
+            client.withSession(async () => {
+                const failing = client.api.getMe();
+                lateRequestPromise = client.api.getMe();
+                await failing;
+            }),
+        ).rejects.toMatchObject({ status_code: 500 });
+
+        // withSession has exited and logged out the initial session.
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+
+        // The sibling request now receives 401, re-logins, retries, and must release the new session immediately.
+        delayed401Gate.resolve(jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 }));
+        await lateRequestPromise;
+
+        expect(state.loginCount).toBe(3);
+        expect(state.logoutCount).toBe(3);
+        expect(state.activeTokens.size).toBe(0);
+    });
+
+    it('schedules idle logout for a session re-opened by a late 401 retry (>0s timeout)', async () => {
+        vi.useFakeTimers();
+        const state = createMockFetchState();
+        const delayed401Gate = createDeferred<Response>();
+        let fileCalls = 0;
+
+        installMattermostFetch(state, {
+            onRequest: (pathname, token) => {
+                if (pathname === '/api/v4/users/me') {
+                    return jsonResponse({ message: 'Internal error', status_code: 500 }, { status: 500 });
+                }
+                if (pathname === '/api/v4/files/aaaaaaaaaaaaaaaaaaaaaaaaaa/info') {
+                    fileCalls += 1;
+                    if (fileCalls === 1) {
+                        return delayed401Gate.promise;
+                    }
+                }
+                if (!state.activeTokens.has(token)) {
+                    return jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 });
+                }
+                return undefined;
+            },
+        });
+
+        const client = await MattermostClient.create({
+            url: BASE_URL,
+            auth: { username: USERNAME, password: PASSWORD },
+            sessionIdleTimeoutSeconds: 10,
+        });
+
+        let lateFilePromise: Promise<unknown> | undefined;
+        await expect(
+            client.withSession(async () => {
+                const failing = client.api.getMe();
+                lateFilePromise = client.getFileInfo('aaaaaaaaaaaaaaaaaaaaaaaaaa');
+                await failing;
+            }),
+        ).rejects.toMatchObject({ status_code: 500 });
+
+        // Advance past the initial idle logout so the first session is closed.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(state.logoutCount).toBe(2);
+        expect(state.activeTokens.size).toBe(0);
+
+        // Late 401 triggers re-login and retry after withSession has exited.
+        delayed401Gate.resolve(jsonResponse({ message: 'Expired', status_code: 401 }, { status: 401 }));
+        await lateFilePromise;
+
+        expect(state.loginCount).toBe(3);
+        expect(state.activeTokens.size).toBe(1);
+
+        // Idle logout must have been scheduled for the newly opened session.
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(state.logoutCount).toBe(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(state.logoutCount).toBe(3);
+        expect(state.activeTokens.size).toBe(0);
+    });
 });
